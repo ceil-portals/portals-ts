@@ -27,14 +27,13 @@
   "publishConfig": {
     "access": "public"
   },
-  "dependencies": {
-    "@ceil-portals/ether": "^0.1.0"
-  },
   "peerDependencies": {
-    "@ceil-portals/core": "^0.1.0"
+    "@ceil-portals/core": "^0.1.0",
+    "@ceil-portals/ether": "^0.1.0"
   },
   "devDependencies": {
     "@ceil-portals/core": "0.1.0",
+    "@ceil-portals/ether": "0.1.0",
     "typescript": "^5.9.3"
   }
 }

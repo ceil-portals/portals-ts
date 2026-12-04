@@ -37,14 +37,13 @@ importers:
         version: 5.9.3
 
   http:
-    dependencies:
-      '@ceil-portals/ether':
-        specifier: ^0.1.0
-        version: link:../ether
     devDependencies:
       '@ceil-portals/core':
         specifier: 0.1.0
         version: link:../core
+      '@ceil-portals/ether':
+        specifier: 0.1.0
+        version: link:../ether
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
