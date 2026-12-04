@@ -6,7 +6,11 @@ It complies with CEIL Portals, version 1, as [the portals paradigm](https://gith
 
 Built, the package is JavaScript with its types and no dependencies. It is an ES module. TypeScript finds its types when the project's `moduleResolution` is `node16`, `nodenext` or `bundler`. A project that says `module: commonjs` and names no `moduleResolution` does not find them. In the repository, the files are TypeScript that Node 22.18 or later runs as they are.
 
-The package is not on npm yet. [The repository's README](../README.md#taking-it) says more.
+The package is on npm:
+
+```sh
+npm install @ceil-portals/core
+```
 
 ## An example
 

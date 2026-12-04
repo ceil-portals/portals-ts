@@ -6,7 +6,11 @@ It speaks the type `env` as the C library of the same type does: the same four a
 
 Built, the package is JavaScript with its types. It is an ES module. TypeScript finds its types when the project's `moduleResolution` is `node16`, `nodenext` or `bundler`. A project that says `module: commonjs` and names no `moduleResolution` does not find them. In the repository, the files are TypeScript that Node 22.18 or later runs as they are. The package uses `PortalError` of the portals core, `@ceil-portals/core`, and its types `Portal` and `OpenOptions` for `openEnv`, and nothing else.
 
-The package is not on npm yet. [The repository's README](../README.md#taking-it) says more.
+The package is on npm. A program takes the portals core with it:
+
+```sh
+npm install @ceil-portals/env @ceil-portals/core
+```
 
 ## An example
 
