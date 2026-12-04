@@ -21,7 +21,7 @@ importers:
   env:
     devDependencies:
       '@ceil-portals/core':
-        specifier: 0.1.0
+        specifier: 0.1.1
         version: link:../core
       typescript:
         specifier: ^5.9.3
@@ -30,7 +30,7 @@ importers:
   ether:
     devDependencies:
       '@ceil-portals/core':
-        specifier: 0.1.0
+        specifier: 0.1.1
         version: link:../core
       typescript:
         specifier: ^5.9.3
@@ -39,10 +39,10 @@ importers:
   http:
     devDependencies:
       '@ceil-portals/core':
-        specifier: 0.1.0
+        specifier: 0.1.1
         version: link:../core
       '@ceil-portals/ether':
-        specifier: 0.1.0
+        specifier: 0.1.1
         version: link:../ether
       typescript:
         specifier: ^5.9.3
