@@ -3,17 +3,21 @@
 
 // The other side of the env through `envFromActions`, over a local ether: its four functions at a path, and `proxy`,
 // whose last name is what is done at the place before it. Each line of a table says what the far side was asked, and
-// what the call came to.
+// what the call came to. Then `openEnv`, and `observe` at a place.
 //
 //   node tests/remote.ts
 
-import { createPortal } from "../../core/src/index.ts";
+import { createPortal, type OpenOptions, type Side } from "../../core/src/index.ts";
 import { createLocalEther } from "../../ether/src/index.ts";
 import { check, finish, group, tick } from "../../core/tests/support/harness.ts";
-import { createAny, createEnv, createFunction, createNumber, createObject, createString, envFromActions } from "../src/index.ts";
+import { createAny, createEnv, createFunction, createNumber, createObject, createString, envFromActions, openEnv } from "../src/index.ts";
 import { came, misfit } from "./support/ask.ts";
 
-declare const process: { on(event: "unhandledRejection", listener: () => void): void; off(event: "unhandledRejection", listener: () => void): void };
+declare const process: {
+  on(event: "unhandledRejection" | "uncaughtException", listener: (error: unknown) => void): void;
+  off(event: "unhandledRejection" | "uncaughtException", listener: (error: unknown) => void): void;
+  listeners(event: "uncaughtException"): ((error: unknown) => void)[];
+};
 
 type Book = { title: string; year: number };
 
@@ -85,7 +89,7 @@ const lines = async (table: [written: string, given: unknown[], sends: string, e
     const act = written.split(".").reduce<unknown>((place, name) => (place as { [name: string]: unknown })[name], t) as (...given: unknown[]) => unknown;
     const answer = await outcome(() => act(...given));
     const went = sent.join(" ") || "nothing";
-    const shown = `${written}(${given.map((one) => JSON.stringify(one)).join(", ")})  sends ${sends}  ->  ${expected}`;
+    const shown = `${written}(${given.map((one) => (typeof one === "function" ? "fn" : JSON.stringify(one))).join(", ")})  sends ${sends}  ->  ${expected}`;
     check(went === sends && answer === expected ? shown : `${shown}, but it sent ${went} and came to ${answer}`, went === sends && answer === expected);
   }
 };
@@ -135,11 +139,11 @@ await group("refusals", async () => {
     // what the far side refuses arrives as it is
     ["proxy.target.set", [99], '["set",[["target"],99]]', "failed: outside the limits"], // the env's own `set`, in its words
     ["proxy.limits.set", [{ low: 1, high: 2 }], '["set",[["limits"],{"low":1,"high":2}]]', "denied"], // an object is not set as a whole
-    // a call that does not end in one of the four throws at once, and nothing is sent
-    ["proxy.target.put", [1], "nothing", 'throws unknown: ["target","put"] does not end in one of schema, get, set, call'],
-    ["proxy.target.toString", [], "nothing", 'throws unknown: ["target","toString"] does not end in one of schema, get, set, call'], // nor in what a plain object inherits
-    ["proxy", [], "nothing", "throws unknown: [] does not end in one of schema, get, set, call"], // the root has no last name
-    ["proxy.nudge", [2], "nothing", 'throws unknown: ["nudge"] does not end in one of schema, get, set, call'], // a function is called with `call`
+    // a call that does not end in one of the five throws at once, and nothing is sent
+    ["proxy.target.put", [1], "nothing", 'throws unknown: ["target","put"] does not end in one of schema, get, set, call, observe'],
+    ["proxy.target.toString", [], "nothing", 'throws unknown: ["target","toString"] does not end in one of schema, get, set, call, observe'], // nor in what a plain object inherits
+    ["proxy", [], "nothing", "throws unknown: [] does not end in one of schema, get, set, call, observe"], // the root has no last name
+    ["proxy.nudge", [2], "nothing", 'throws unknown: ["nudge"] does not end in one of schema, get, set, call, observe'], // a function is called with `call`
   ]);
 });
 
@@ -153,7 +157,7 @@ await group("a place turned into text or JSON", async () => {
   await tick();
   await tick(); // a turn or two, for a rejection that nobody handled to be told
   process.off("unhandledRejection", count);
-  const expected = ["toString", "toString", "toJSON"].map((name) => `throws unknown: ["target","${name}"] does not end in one of schema, get, set, call`);
+  const expected = ["toString", "toString", "toJSON"].map((name) => `throws unknown: ["target","${name}"] does not end in one of schema, get, set, call, observe`);
   const shown = "String(place), a template string with it, and JSON.stringify(place) each throw that error at once";
   check(answers.join() === expected.join() ? shown : `${shown}, but they came to ${answers.join(" | ")}`, answers.join() === expected.join());
   check("and nothing is sent, and no rejection is left behind", sent.length === 0 && unhandled === 0);
@@ -184,6 +188,182 @@ await group("a value and a function of the type any: read, set and called with a
     ["proxy.latest.schema", [], '["schema"]', '{"key":"latest","type":"function","meta":{"input":{"type":"any"},"output":{"type":"any"}}}'],
     ["proxy.shelf.title.get", [], '["get",["shelf","title"]]', "unknown"], // a path does not go into it
   ]);
+});
+
+// ── being told of a change: `openEnv`, and `observe` at a place ──
+
+let uptime = 3; // the program's own, behind `get`: a reading below zero fails
+const houseProperties = {
+  celsius: createNumber({ value: 18, unit: "°C" }),
+  limits: createObject({ low: createNumber({ value: 5, writable: true }), high: createNumber({ value: 30, writable: true }) }),
+  uptime: createNumber({
+    get: () => {
+      if (uptime < 0) throw new Error("no reading");
+      return uptime;
+    },
+  }),
+  ring: createFunction({ call: () => {} }),
+};
+const house = createEnv({ id: "house", properties: houseProperties });
+home.expose({ ...house, allow: () => true });
+
+// What the env was asked through the remote that `openEnv` gives: each call that its side sent, as JSON.
+const asked: string[] = [];
+const recording = {
+  open: async (target: string | OpenOptions): Promise<Side> => {
+    const side = await visitor.open(target);
+    const call = <Value>(action: string, payload?: unknown): Promise<Value> => {
+      asked.push(JSON.stringify(payload === undefined ? [action] : [action, payload]));
+      return side.call<Value>(action, payload);
+    };
+    return { ...side, call };
+  },
+};
+const watched = await openEnv<typeof houseProperties>(recording, "house");
+
+/** What the functions that observe were handed, each after a name, as JSON. */
+const seen: string[] = [];
+const seeing = (name: string) => (value: unknown): void => void seen.push(`${name} ${JSON.stringify(value)}`);
+
+/** Makes a change, waits until all that it set off has run, and checks what the env was asked and what the functions
+ * were handed, each in sorted order. */
+const after = async (written: string, change: () => unknown, reads: string[], handed: string[]): Promise<void> => {
+  asked.length = 0;
+  seen.length = 0;
+  await change();
+  await tick();
+  const [went, got] = [asked.sort().join(" "), seen.sort().join(" | ")];
+  const ok = went === reads.sort().join(" ") && got === handed.sort().join(" | ");
+  check(`${written}: the env is asked ${went || "nothing"}, and ${got || "nothing"} is handed${ok ? "" : `, but it should be ${reads.join(" ")} and ${handed.join(" | ")}`}`, ok);
+};
+
+const everything = (celsius: number, low: number, high: number): string => `all {"celsius":${celsius},"limits":{"low":${low},"high":${high}},"uptime":3}`;
+
+await group("openEnv: observe at a value, at an object and at the env, what `fn` is handed, and stop", async () => {
+  asked.length = 0;
+  const stops = [
+    await watched.proxy.celsius.observe(seeing("celsius")),
+    await watched.proxy.limits.observe(seeing("limits")),
+    await watched.observe([], seeing("all")),
+  ];
+  check("each place is observed once, with its path", asked.join(" ") === '["observe",[["celsius"]]] ["observe",[["limits"]]] ["observe",[[]]]');
+  await tick();
+  check("and no `fn` is called at the start", seen.length === 0);
+  await after("the program changes a value under [limits]", () => (house.store.limits.high = 28), ['["get",["limits"]]', '["get",[]]'], ['limits {"low":5,"high":28}', everything(18, 5, 28)]);
+  await after(
+    "the visitor sets one itself, and is told too",
+    () => watched.proxy.limits.low.set(4),
+    ['["set",[["limits","low"],4]]', '["get",["limits"]]', '["get",[]]'],
+    ['limits {"low":4,"high":28}', everything(18, 4, 28)],
+  );
+  await after("the program changes [celsius]", () => (house.store.celsius = 19), ['["get",["celsius"]]', '["get",[]]'], ["celsius 19", everything(19, 4, 28)]);
+  await after(
+    "the three are stopped: each was the last function at its place",
+    () => Promise.all(stops.map((stop) => stop())),
+    ['["observe",[["celsius"],true]]', '["observe",[["limits"],true]]', '["observe",[[],true]]'],
+    [],
+  );
+  await after("then a change", () => (house.store.celsius = 20), [], []);
+});
+
+await group("several functions at one place are one observation", async () => {
+  asked.length = 0;
+  const kept = seeing("first");
+  const one = await watched.proxy.limits.high.observe(kept);
+  const two = await watched.observe(["limits", "high"], seeing("second"));
+  const three = await watched.proxy.limits.high.observe(kept); // the same function once more is told as one of its own
+  check("three functions at [limits, high], and one observe was sent", asked.join(" ") === '["observe",[["limits","high"]]]');
+  await after("a change there: one read, and each function once", () => (house.store.limits.high = 26), ['["get",["limits","high"]]'], ["first 26", "first 26", "second 26"]);
+  await after("one stops: nothing is sent", () => one(), [], []);
+  await after("a change: the other two are handed it", () => (house.store.limits.high = 25), ['["get",["limits","high"]]'], ["first 25", "second 25"]);
+  await after("the other two stop: the last one sends the stop", () => two().then(three), ['["observe",[["limits","high"],true]]'], []);
+  await after("stopping again sends nothing", () => three(), [], []);
+});
+
+await group("notices that arrive together for one place: one read, and one call of each function", async () => {
+  const stop = await watched.proxy.celsius.observe(seeing("celsius"));
+  const changes = () => {
+    house.store.celsius = 21;
+    house.store.celsius = 22;
+    house.changed(["celsius"]);
+  };
+  await after("three changes in one turn", changes, ['["get",["celsius"]]'], ["celsius 22"]);
+  await stop();
+});
+
+await group("a read that fails after a notice calls nobody, and leaves no rejection behind", async () => {
+  let unhandled = 0;
+  const count = (): void => void unhandled++;
+  process.on("unhandledRejection", count);
+  const stop = await watched.proxy.uptime.observe(seeing("uptime"));
+  uptime = -1;
+  await after("a read that fails", () => house.changed(["uptime"]), ['["get",["uptime"]]'], []);
+  uptime = 4;
+  await after("and the next, that does not", () => house.changed(["uptime"]), ['["get",["uptime"]]'], ["uptime 4"]);
+  await tick();
+  process.off("unhandledRejection", count);
+  check("no rejection is left behind", unhandled === 0);
+  uptime = 3;
+  await stop();
+});
+
+await group("a function that throws: its error is the program's own, thrown again on its own, and not answered", async () => {
+  const listeners = process.listeners("uncaughtException");
+  for (const listener of listeners) process.off("uncaughtException", listener);
+  const caught: unknown[] = [];
+  const catching = (error: unknown): void => void caught.push(error);
+  process.on("uncaughtException", catching);
+  const stops = [
+    await watched.proxy.celsius.observe(() => {
+      throw new Error("the program's own");
+    }),
+    await watched.proxy.celsius.observe(seeing("celsius")),
+  ];
+  const mark = ether.sent.length;
+  seen.length = 0;
+  house.store.celsius = 23;
+  await tick();
+  await tick();
+  process.off("uncaughtException", catching);
+  for (const listener of listeners) process.on("uncaughtException", listener);
+  check("the program sees its error as one that nobody caught", caught.length === 1 && caught[0] instanceof Error && caught[0].message === "the program's own");
+  check("and the next function is still handed the value", seen.join() === "celsius 23");
+  const entries: { error?: unknown }[] = ether.sent.slice(mark).flatMap((data) => JSON.parse(String(data)).queue ?? []);
+  check("no frame carries an error: the notice is answered with nothing", entries.length > 0 && entries.every((entry) => entry.error === undefined));
+  for (const stop of stops) await stop();
+});
+
+await group("observe on a remote that envFromActions made alone: no notice can come, and nothing is sent", async () => {
+  await lines([
+    ["proxy.target.observe", [() => {}], "nothing", "unknown: this remote is not told of changes: enter the env with openEnv"],
+    ["observe", [["target"], () => {}], "nothing", "unknown: this remote is not told of changes: enter the env with openEnv"],
+  ]);
+});
+
+await group("openEnv: the program's own actions come along, and ones that name `changed` are a wrong argument", async () => {
+  const keys = new Set(visitor.state().connections.keys());
+  const refused = await outcome(() => openEnv(visitor, { id: "house", actions: { changed: () => {} } }));
+  check(
+    "actions that name `changed`: the promise rejects with a TypeError, and nothing is entered",
+    refused === 'TypeError: "changed" is the action that openEnv brings' && visitor.state().connections.size === keys.size,
+  );
+  const brought = await openEnv(visitor, { id: "house", actions: { ping: () => "pong" } });
+  const [made] = [...visitor.state().connections.values()].filter((connection) => !keys.has(connection.key));
+  check("the program's own actions come along, beside `changed`", Object.keys(made?.actions ?? {}).sort().join() === "changed,ping");
+  brought.close();
+});
+
+await group("close: the visitor leaves, and no notice comes any more", async () => {
+  let unhandled = 0;
+  const count = (): void => void unhandled++;
+  process.on("unhandledRejection", count);
+  await watched.proxy.celsius.observe(seeing("celsius"));
+  watched.close();
+  await after("a change after close", () => (house.store.celsius = 24), [], []);
+  check("a call after close rejects with gone", (await outcome(() => watched.proxy.celsius.get())) === "gone: the connection is over");
+  await tick();
+  process.off("unhandledRejection", count);
+  check("and no rejection is left behind, on either side", unhandled === 0);
 });
 
 remote.close();

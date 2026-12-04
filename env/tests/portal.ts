@@ -3,7 +3,7 @@
 
 // The env through the portals core, as the example has it: exposed on one portal and entered from another, over a
 // local ether. The other side is told what the C library of the same type tells it: the same description, the same
-// schema, the same answers and codes.
+// schema, the same answers and codes. And what this env has besides: arrays, and `observe`.
 //
 //   FRAMES_OUT=frames.jsonl node tests/portal.ts
 //
@@ -11,9 +11,11 @@
 
 import { cbor, createPortal, PortalError } from "../../core/src/index.ts";
 import { createLocalEther } from "../../ether/src/index.ts";
-import { check, finish, group, keep } from "../../core/tests/support/harness.ts";
-import { createAny, createEnv, createFunction, createNumber, createObject, createString, type Node } from "../src/index.ts";
+import { check, finish, group, keep, tick } from "../../core/tests/support/harness.ts";
+import { createAny, createArray, createBoolean, createEnv, createFunction, createNumber, createObject, createString, type Node } from "../src/index.ts";
 import { ask, misfit } from "./support/ask.ts";
+
+declare const process: { on(event: "unhandledRejection", listener: () => void): void; off(event: "unhandledRejection", listener: () => void): void };
 
 // The schema that the C library writes for the thermostat of the example without `uptime`.
 const written =
@@ -155,14 +157,20 @@ await group("codes that the program's own functions give", async () => {
   locked.close();
 });
 
-// Values of the type `any`, over each packager: a record and a list kept whole and read whole, and a function that
-// gives back what it is handed.
+// Values of the type `any` and arrays, over each packager: a record and a list kept whole and read whole, a function
+// that gives back what it is handed, and one that takes a list and gives one.
 const looseEnv = () =>
   createEnv({
     id: "loose",
     properties: {
       doc: createAny({ value: { title: "notes", tags: ["a", "b"] }, writable: true }),
       echo: createFunction({ input: createAny(), output: createAny(), call: (given) => given }),
+      books: createArray({ of: { title: createString(), year: createNumber() }, value: [{ title: "Solaris", year: 1961 }], writable: true }),
+      titles: createFunction({
+        input: createArray({ of: { title: createString(), year: createNumber() } }),
+        output: createArray({ of: createString() }),
+        call: (books) => books.map((book) => book.title),
+      }),
     },
   });
 const whole: [action: string, payload: unknown, expected: string][] = [
@@ -170,10 +178,17 @@ const whole: [action: string, payload: unknown, expected: string][] = [
   ["set", [["doc"], [1, "two", { three: [3, null] }, true]], "nothing"],
   ["get", ["doc"], '[1,"two",{"three":[3,null]},true]'],
   ["set", [["doc"], { title: "again", tags: [] }], "nothing"],
-  ["get", [], '{"doc":{"title":"again","tags":[]}}'],
+  ["get", [], '{"doc":{"title":"again","tags":[]},"books":[{"title":"Solaris","year":1961}]}'],
   ["call", [["echo"], { list: [1, [2]], record: { a: null } }], '{"list":[1,[2]],"record":{"a":null}}'],
   ["call", [["echo"], [{ a: 1 }, "b"]], '[{"a":1},"b"]'],
   ["get", ["doc", "title"], "unknown"], // a path does not go into it
+  // an array: set and read whole, every element checked, and handed to a function and back
+  ["set", [["books"], [{ title: "Dune", year: 1965 }, { title: "Ubik", year: 1969 }]], "nothing"],
+  ["get", ["books"], '[{"title":"Dune","year":1965},{"title":"Ubik","year":1969}]'],
+  ["set", [["books"], [{ title: "Dune" }]], "failed"],
+  ["call", [["titles"], [{ title: "Dune", year: 1965 }, { title: "Ubik", year: 1969 }]], '["Dune","Ubik"]'],
+  ["call", [["titles"], [{ title: "Dune" }]], misfit],
+  ["get", ["books", "0"], "unknown"], // a path does not go into it
 ];
 
 await group("the type any over the text of json: a record and a list travel whole both ways", async () => {
@@ -206,6 +221,58 @@ await group("the type any over the bytes of cbor, where a value may also be byte
   far.close();
   away.close();
   near.close();
+});
+
+await group("observe: a visitor that brings `changed` is told of each change, with its path", async () => {
+  const notices: unknown[] = [];
+  const watcher = await visitor.open({ id: "thermostat", actions: { changed: (path: unknown) => void notices.push(path) } });
+  await ask(watcher.call, [
+    ["observe", [["limits"]], "nothing"],
+    ["observe", [["nudge"]], "denied"],
+    ["observe", [["nothing"]], "unknown"],
+    ["set", [["limits", "high"], 29], "nothing"], // the one that set is told too
+  ]);
+  thermostat.store.celsius = 20; // beside it
+  thermostat.store.limits.low = 6; // the program's own code, under it
+  await tick();
+  check("the visitor is told of the set and of the assignment under [limits], with their paths, and not of [celsius]", JSON.stringify(notices) === '[["limits","high"],["limits","low"]]');
+  await ask(watcher.call, [["get", ["limits"], '{"low":6,"high":29}']]); // and reads what it wants
+  watcher.close();
+});
+
+await group("observe: a visitor that left is forgotten at the next change, with no error on the host's side", async () => {
+  let unhandled = 0;
+  const count = (): void => void unhandled++;
+  process.on("unhandledRejection", count);
+  let calls = 0; // how often the host called a visitor back
+  const door = createEnv({ id: "door", properties: { open: createBoolean({ writable: true }) } });
+  const wire = createLocalEther();
+  const host = createPortal({
+    ether: wire,
+    extend: (base) => ({
+      call: (payload, portal) => {
+        calls++;
+        return base.call(payload, portal);
+      },
+    }),
+  });
+  host.expose({ ...door, allow: () => true });
+  const guest = createPortal({ ether: wire.peer() });
+  const far = await guest.open({ id: "door", actions: { changed: () => {} } });
+  await far.call("observe", [["open"]]);
+  door.store.open = true;
+  await tick();
+  far.close();
+  await tick();
+  door.store.open = false; // its notice comes back `gone`, and it is forgotten
+  await tick();
+  door.store.open = true; // nobody is called
+  await tick();
+  process.off("unhandledRejection", count);
+  check("the visitor is called while it is there, once after it left, and then not at all", calls === 2);
+  check("and the host's side sees no error: no rejection is left behind, and the env answers", unhandled === 0 && (await door.actions.get(["open"])) === true);
+  guest.close();
+  host.close();
 });
 
 remote.close();

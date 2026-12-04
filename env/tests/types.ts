@@ -6,7 +6,7 @@
 
 import { createPortal } from "../../core/src/index.ts";
 import { createLocalEther } from "../../ether/src/index.ts";
-import { createAny, createBoolean, createEnv, createFunction, createNumber, createObject, createString, envFromActions, type Node } from "../src/index.ts";
+import { createAny, createArray, createBoolean, createEnv, createFunction, createNumber, createObject, createString, envFromActions, openEnv, type Node } from "../src/index.ts";
 
 const env = createEnv({
   id: "types",
@@ -207,3 +207,112 @@ const count: number = library.store.blob;
 library.store.shelf = { title: "Dune", year: 1965 };
 // @ts-expect-error a path does not go into a value of the type `any`
 near.proxy.shelf.length;
+
+// ── arrays: a list of what `of` takes ──
+
+const shelfProperties = {
+  books: createArray({ of: { title: createString(), year: createNumber() }, writable: true }),
+  scores: createArray({ of: createNumber(), value: [1, 2] }),
+  grid: createArray({ of: createArray({ of: createNumber() }) }),
+  titles: createFunction({
+    input: createArray({ of: { title: createString(), year: createNumber() } }),
+    output: createArray({ of: createString() }),
+    call: (books) => books.map((book) => book.title),
+  }),
+  pick: createFunction({ input: { scores: createArray({ of: createNumber() }), at: createNumber() }, output: createNumber(), call: ({ scores, at }) => scores[at] }),
+};
+const shelf = createEnv({ id: "shelf", properties: shelfProperties });
+
+// The store and `call` have the type of a list of what `of` takes. An array is assigned whole, or changed in place.
+const shelfBooks: { title: string; year: number }[] = shelf.store.books;
+shelf.store.books = [{ title: "Dune", year: 1965 }];
+shelf.store.books.push({ title: "Ubik", year: 1969 });
+const shelfScores: number[] = shelf.store.scores;
+const shelfGrid: number[][] = shelf.store.grid;
+const picked: number | Promise<number> = shelfProperties.pick.call({ scores: [1, 2], at: 0 });
+
+// @ts-expect-error an element is what `of` takes: each of the names
+shelf.store.books = [{ title: "Dune" }];
+// @ts-expect-error a list of numbers holds no text
+shelf.store.scores = ["1"];
+// @ts-expect-error an array is a list, not one element
+shelf.store.scores = 1;
+// @ts-expect-error the first value is a list of what `of` takes
+createArray({ of: createNumber(), value: ["1"] });
+// @ts-expect-error `of` is given
+createArray({ value: [] });
+// @ts-expect-error `of` is a value maker or values by name: an object of properties is not one
+createArray({ of: createObject({ low: createNumber() }) });
+// @ts-expect-error nor is a function
+createArray({ of: createFunction({ call: () => {} }) });
+// @ts-expect-error `set` takes the whole list
+createArray({ of: createNumber(), set: (number: number) => {} });
+// @ts-expect-error `get` gives the whole list
+createArray({ of: createNumber(), get: () => 1 });
+// @ts-expect-error a value that `get` gives is not kept, so it has no first value
+createArray({ of: createNumber(), value: [1], get: () => [1] });
+// @ts-expect-error `call` gets a list of what `of` takes
+createFunction({ input: createArray({ of: createNumber() }), call: (texts: string[]) => {} });
+// @ts-expect-error `call` gives a list of what `of` takes
+createFunction({ output: createArray({ of: createString() }), call: () => [1] });
+
+// On the other side an array is one value, with no names under it.
+const nearShelf = envFromActions<typeof shelfProperties>(far);
+const remoteBooks: { title: string; year: number }[] = await nearShelf.proxy.books.get();
+await nearShelf.proxy.books.set([{ title: "Dune", year: 1965 }]);
+const remoteGrid: number[][] = await nearShelf.proxy.grid.get();
+const titled: string[] = await nearShelf.proxy.titles.call([{ title: "Dune", year: 1965 }]);
+const shelfAll: { books: { title: string; year: number }[]; scores: number[]; grid: number[][] } = await nearShelf.proxy.get();
+const booksNode: Node = await nearShelf.proxy.books.schema();
+
+// @ts-expect-error a path does not go into an array
+nearShelf.proxy.books.length;
+// @ts-expect-error nor into one of its elements
+nearShelf.proxy.books[0];
+// @ts-expect-error a list of books, not one book
+nearShelf.proxy.books.set({ title: "Dune", year: 1965 });
+// @ts-expect-error a function is called with what it takes: a list here
+nearShelf.proxy.titles.call({ title: "Dune", year: 1965 });
+// @ts-expect-error and gives what it gives: a list of texts
+const titledOne: string = await nearShelf.proxy.titles.call([]);
+
+// In a shape written by hand, an array type is a value too.
+const handShelf = envFromActions<{ books: Book[]; count: number }>(far);
+const handBooks: Book[] = await handShelf.proxy.books.get();
+await handShelf.proxy.books.set([{ title: "Ubik", year: 1969 }]);
+const handAll: { books: Book[]; count: number } = await handShelf.proxy.get();
+
+// @ts-expect-error no names under it
+handShelf.proxy.books.length;
+// @ts-expect-error a list of books
+handShelf.proxy.books.set([1]);
+
+// ── observe: at a value and at an object, with what `get` gives there, and the function that ends it ──
+
+const watching = await openEnv<typeof properties>(createPortal({ ether: createLocalEther() }), "types");
+const stopTarget: () => Promise<void> = await watching.proxy.target.observe((degrees: number) => {});
+await watching.proxy.limits.observe((range: { low: number; high: number }) => {});
+await watching.proxy.limits.high.observe((degrees) => {
+  const handed: number = degrees;
+});
+await watching.proxy.observe((values) => {
+  const handed: { target: number; lit: boolean; uptime: number; limits: { low: number; high: number } } = values;
+});
+await watching.observe(["limits"], (value: unknown) => {});
+await nearShelf.proxy.books.observe((list: { title: string; year: number }[]) => {});
+await handShelf.proxy.books.observe((list: Book[]) => {});
+await stopTarget();
+watching.close();
+
+// @ts-expect-error a function has no value to observe
+watching.proxy.nudge.observe(() => {});
+// @ts-expect-error `fn` is handed what `get` gives: a number here
+watching.proxy.target.observe((degrees: string) => {});
+// @ts-expect-error and the values of an object here
+watching.proxy.limits.observe((range: number) => {});
+// @ts-expect-error and no function among the values of the env
+watching.proxy.observe((values) => values.nudge);
+// @ts-expect-error what `observe` gives is the function that ends it, not a value
+const stopped: number = await watching.proxy.target.observe(() => {});
+// @ts-expect-error `openEnv` enters with what `open` takes: an id, or its options
+openEnv(createPortal({ ether: createLocalEther() }), 5);

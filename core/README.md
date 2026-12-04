@@ -354,7 +354,7 @@ Replace `state` through `extend` to keep the state yourself. It may start withou
 
 ## What is not in it
 
-- **Properties and a store.** They are in [`@ceil-portals/env`](../env/README.md): the env, a type of what is exposed, with the actions `schema`, `get`, `set` and `call`, built on top of this.
+- **Properties and a store.** They are in [`@ceil-portals/env`](../env/README.md): the env, a type of what is exposed, with the actions `schema`, `get`, `set`, `call` and `observe`, built on top of this.
 - **Typed actions.** A payload is whatever the packager carries, and `call` gives it as it comes.
 - **Limits, and expiry of quiet connections.** Nothing caps the size of a frame, the entries that are not confirmed, or the number of visitors, and a visitor that vanishes without leaving keeps its connection until what it entered is taken back.
 - **Entering again by itself after `gone`.** The program decides, and calls `open` again.

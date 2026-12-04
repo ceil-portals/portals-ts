@@ -1,18 +1,22 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// The env by itself: its four actions called as plain functions, every answer and every refusal, and `store`, the
+// The env by itself: its five actions called as plain functions, every answer and every refusal, and `store`, the
 // program's own view of what the env keeps. Each table is asked in its order, so a set shows in the gets after it.
 //
 //   node tests/alone.ts
 
 import { PortalError } from "../../core/src/index.ts";
-import { check, finish, group, tick } from "../../core/tests/support/harness.ts";
-import { createAny, createBoolean, createEnv, createFunction, createNumber, createObject, createString, type Env, type EnvActions } from "../src/index.ts";
+import { check, finish, group, tick, watch } from "../../core/tests/support/harness.ts";
+import { createAny, createArray, createBoolean, createEnv, createFunction, createNumber, createObject, createString, type Env, type EnvActions, type Path } from "../src/index.ts";
 import { ask, misfit } from "./support/ask.ts";
 
-/** Calls the actions of an env by itself, as plain functions. */
-const by = (env: Env) => (action: string, payload: unknown) => (env.actions[action as keyof EnvActions] as (payload: unknown) => Promise<unknown>)(payload);
+declare const process: { on(event: "unhandledRejection", listener: () => void): void; off(event: "unhandledRejection", listener: () => void): void };
+
+/** Calls the actions of an env by itself, as plain functions, with `caller` as the second argument that the portals
+ * core hands an action. */
+const by = (env: Env, caller?: object) => (action: string, payload: unknown) =>
+  (env.actions[action as keyof EnvActions] as (payload: unknown, caller?: object) => Promise<unknown>)(payload, caller);
 
 // ── the thermostat of the example, with an uptime that counts how often it is asked ──
 
@@ -405,6 +409,303 @@ await group("the type any: store", async () => {
   check("store holds each value of the type any that has no `get`, as it is", Object.keys(loose.store).join() === "doc,blank,box" && JSON.stringify(loose.store.doc) === '{"title":"again","tags":[]}');
   loose.store.doc = ["set", "by", "the program"];
   await ask(by(loose), [["get", ["doc"], '["set","by","the program"]']]);
+});
+
+// ── arrays: lists of values of one shape, kept and handed over whole, every element checked ──
+
+const shelf = createEnv({
+  id: "shelf",
+  properties: {
+    scores: createArray({ of: createNumber({ unit: "pt", description: "one score", writable: true }), writable: true, description: "the scores so far" }),
+    books: createArray({ of: { title: createString(), year: createNumber() }, value: [{ title: "Solaris", year: 1961 }], writable: true }),
+    tags: createArray({ of: createString() }),
+    grid: createArray({ of: createArray({ of: createNumber() }), value: [[1, 2], [3]], writable: true }),
+    box: createObject({ flags: createArray({ of: createBoolean(), value: [true] }), count: createNumber({ value: 1 }) }),
+    sum: createFunction({ input: createArray({ of: createNumber() }), output: createNumber(), call: (numbers) => numbers.reduce((total, number) => total + number, 0) }),
+    titles: createFunction({
+      input: { books: createArray({ of: { title: createString(), year: createNumber() } }), from: createNumber() },
+      output: createArray({ of: createString() }),
+      call: ({ books, from }) => books.filter((book) => book.year >= from).map((book) => book.title),
+    }),
+    words: createFunction({ input: createString(), output: createArray({ of: createString() }), call: (text) => text.split(" ") }),
+  },
+});
+
+const shelfSchema =
+  '{"type":"object","children":[{"key":"scores","type":"array","meta":{"description":"the scores so far","writable":true},' +
+  '"of":{"type":"number","meta":{"description":"one score","unit":"pt"}}},' +
+  '{"key":"books","type":"array","meta":{"writable":true},"of":{"type":"object","children":[{"key":"title","type":"string"},{"key":"year","type":"number"}]}},' +
+  '{"key":"tags","type":"array","of":{"type":"string"}},{"key":"grid","type":"array","meta":{"writable":true},"of":{"type":"array","of":{"type":"number"}}},' +
+  '{"key":"box","type":"object","children":[{"key":"flags","type":"array","of":{"type":"boolean"}},{"key":"count","type":"number"}]},' +
+  '{"key":"sum","type":"function","meta":{"input":{"type":"array","of":{"type":"number"}},"output":{"type":"number"}}},' +
+  '{"key":"titles","type":"function","meta":{"input":{"type":"object","children":[{"key":"books","type":"array","of":{"type":"object","children":' +
+  '[{"key":"title","type":"string"},{"key":"year","type":"number"}]}},{"key":"from","type":"number"}]},"output":{"type":"array","of":{"type":"string"}}}},' +
+  '{"key":"words","type":"function","meta":{"input":{"type":"string"},"output":{"type":"array","of":{"type":"string"}}}}]}';
+
+await group("arrays: the schema, the first values, and get", async () => {
+  check(
+    "an array with no `value` starts at an empty list of its own",
+    JSON.stringify([shelf.store.scores, shelf.store.tags]) === "[[],[]]" && (shelf.store.scores as unknown[]) !== shelf.store.tags,
+  );
+  await ask(by(shelf), [
+    ["schema", undefined, shelfSchema], // `of` is the node of one element: no key, and no `writable`
+    // in the map of an object's values, each stands under its name as it is
+    ["get", [], '{"scores":[],"books":[{"title":"Solaris","year":1961}],"tags":[],"grid":[[1,2],[3]],"box":{"flags":[true],"count":1}}'],
+    ["get", ["box"], '{"flags":[true],"count":1}'],
+    ["get", ["books"], '[{"title":"Solaris","year":1961}]'], // whole
+    // a path does not go into it
+    ["get", ["books", "0"], "unknown"],
+    ["get", ["grid", "0", "0"], "unknown"],
+    ["get", ["box", "flags", "0"], "unknown"],
+  ]);
+});
+
+await group("arrays: set as a whole, when every element is what `of` takes", async () => {
+  await ask(by(shelf), [
+    ["set", [["scores"], [1, 2.5, -3]], "nothing"],
+    ["get", ["scores"], "[1,2.5,-3]"],
+    ["set", [["books"], [{ title: "Dune", year: 1965 }, { year: 1969, title: "Ubik" }]], "nothing"], // the names of an element in any order
+    ["get", ["books"], '[{"title":"Dune","year":1965},{"year":1969,"title":"Ubik"}]'],
+    ["set", [["grid"], [[1], [], [2, 3]]], "nothing"], // an array of arrays
+    ["get", ["grid"], "[[1],[],[2,3]]"],
+    ["set", [["scores"], []], "nothing"],
+    // an element that does not fit
+    ["set", [["scores"], [1, "2"]], "failed"],
+    ["set", [["scores"], [1, NaN]], "failed"], // a number is finite
+    ["set", [["scores"], [null]], "failed"],
+    ["set", [["books"], [{ title: "Dune" }]], "failed"], // a name missing
+    ["set", [["books"], [{ title: "Dune", year: 1965, more: 1 }]], "failed"], // one name too many
+    ["set", [["books"], [["Dune", 1965]]], "failed"],
+    ["set", [["grid"], [1, 2]], "failed"], // an element of an array of arrays is an array
+    ["set", [["grid"], [[1], ["2"]]], "failed"],
+    // a value that is no array
+    ["set", [["scores"], 5], "failed"],
+    ["set", [["scores"], "1,2"], "failed"],
+    ["set", [["scores"], { 0: 1, length: 1 }], "failed"],
+    ["set", [["scores"], null], "failed"],
+    ["get", ["scores"], "[]"], // and what is kept stays
+    // what may not be set, and a path into it
+    ["set", [["tags"], ["a"]], "denied"], // not writable
+    ["set", [["scores", "0"], 1], "unknown"],
+  ]);
+});
+
+await group("arrays: in a function, as `input` alone, among values by name, and as `output`", async () => {
+  await ask(by(shelf), [
+    ["call", [["sum"], [1, 2, 3]], "6"],
+    ["call", [["sum"], []], "0"],
+    ["call", [["sum"], [1, "2"]], misfit],
+    ["call", [["sum"], 1], misfit],
+    ["call", [["sum"]], misfit],
+    ["call", [["titles"], { books: [{ title: "Solaris", year: 1961 }, { title: "Dune", year: 1965 }], from: 1962 }], '["Dune"]'],
+    ["call", [["titles"], { from: 1962, books: [] }], "[]"],
+    ["call", [["titles"], { books: [{ title: "Dune" }], from: 1962 }], misfit],
+    ["call", [["titles"], { books: { title: "Dune", year: 1965 }, from: 1962 }], misfit],
+    ["call", [["words"], "a list given back"], '["a","list","given","back"]'],
+  ]);
+});
+
+await group("arrays: store", async () => {
+  check(
+    "store holds each array that has no `get`, and one in an object",
+    Object.keys(shelf.store).join() === "scores,books,tags,grid,box" && JSON.stringify(shelf.store.box) === '{"flags":[true],"count":1}',
+  );
+  shelf.store.scores = [7, 8];
+  shelf.store.box.flags = [false, true];
+  await ask(by(shelf), [
+    ["get", ["scores"], "[7,8]"],
+    ["get", ["box", "flags"], "[false,true]"],
+  ]);
+});
+
+// ── observe: who is told of a change, with stand-ins for the callers that the portals core hands an action ──
+
+/** A stand-in for a caller: its connection, and each notice that it was called with, as the action and the payload as
+ * JSON. Each is answered with what `answer` gives. */
+const observer = (connection: string, answer: () => Promise<unknown> = async () => undefined) => {
+  const told: string[] = [];
+  const call = (action: string, payload: unknown): Promise<unknown> => {
+    told.push(`${action} ${JSON.stringify(payload)}`);
+    return answer();
+  };
+  return { connection, told, call };
+};
+
+let pressure = 1013; // the program's own, behind `get`
+let fan = 0; // the program's own, behind `get` and `set`
+
+const house = createEnv({
+  id: "house",
+  properties: {
+    celsius: createNumber({
+      value: 20,
+      writable: true,
+      set: (degrees) => {
+        if (degrees > 40) throw new Error("too hot");
+      },
+    }),
+    limits: createObject({ low: createNumber({ value: 5, writable: true }), high: createNumber({ value: 30, writable: true }) }),
+    pressure: createNumber({ unit: "hPa", get: () => pressure }),
+    fan: createNumber({
+      writable: true,
+      get: () => fan,
+      set: (speed) => {
+        fan = speed;
+      },
+    }),
+    guests: createArray({ of: createString() }),
+    notes: createAny<{ text: string }>({ value: { text: "" } }),
+    ring: createFunction({ call: () => {} }),
+  },
+});
+
+await group("observe: the forms of the payload, and the refusals", async () => {
+  const alice = observer("alice");
+  await ask(by(house, alice), [
+    ["observe", [["celsius"]], "nothing"],
+    ["observe", [["celsius"], false], "nothing"], // [path, false] is [path]
+    ["observe", [["celsius"], true], "nothing"], // stops
+    ["observe", [["celsius"], true], "nothing"], // stopping what is not observed does nothing
+    ["observe", [[]], "nothing"], // the whole env
+    ["observe", [[], true], "nothing"],
+    ["observe", [["limits", "high"]], "nothing"],
+    ["observe", [["limits", "high"], true], "nothing"],
+    // nothing at the path, or a payload of another form
+    ["observe", [["nothing"]], "unknown"],
+    ["observe", [["celsius", "more"]], "unknown"],
+    ["observe", [["guests", "0"]], "unknown"], // a path does not go into an array
+    ["observe", [["limits", 5]], "unknown"],
+    ["observe", [["celsius"], 1], "unknown"],
+    ["observe", [["celsius"], "true"], "unknown"],
+    ["observe", [["celsius"], true, 1], "unknown"],
+    ["observe", [], "unknown"],
+    ["observe", ["celsius"], "unknown"],
+    ["observe", undefined, "unknown"],
+    ["observe", { path: ["celsius"] }, "unknown"],
+    // a function has no value
+    ["observe", [["ring"]], "denied"],
+    ["observe", [["ring"], true], "denied"],
+  ]);
+  house.store.celsius = 21;
+  house.store.limits.high = 31;
+  check("alice started [celsius] twice and stopped it once, and stopped the rest: it is told of nothing", alice.told.length === 0);
+});
+
+await group("observe: told after a set, an assignment through store, and `changed`, with the path that changed", async () => {
+  const bob = observer("bob");
+  const paths = [["celsius"], ["limits"], ["pressure"], ["fan"], ["guests"], ["notes"]];
+  for (const path of paths) await by(house, bob)("observe", [path]);
+  await ask(by(house), [
+    ["set", [["celsius"], 22], "nothing"], // a set by the other side that went through
+    ["set", [["celsius"], 99], "Error: too hot"], // and not one that was refused
+    ["set", [["celsius"], "warm"], "failed"],
+    ["set", [["fan"], 3], "nothing"], // a value with `get` and `set`: the env keeps nothing, and tells all the same
+  ]);
+  house.store.celsius = 22; // an assignment through `store`, of the value that is there: a change all the same
+  house.store.limits.high = 35; // inside an object
+  pressure = 1000;
+  house.changed(["pressure"]); // the program says so: a value with a `get`
+  house.store.guests.push("alice");
+  house.changed(["guests"]); // a kept array changed in place
+  house.store.notes.text = "hello";
+  house.changed(["notes"]); // a kept value of the type `any` changed in place
+  check(
+    "bob is told of each, with the path that changed and never the value",
+    bob.told.join(" | ") ===
+      'changed ["celsius"] | changed ["fan"] | changed ["celsius"] | changed ["limits","high"] | changed ["pressure"] | changed ["guests"] | changed ["notes"]',
+  );
+  for (const path of paths) await by(house, bob)("observe", [path, true]);
+});
+
+await group("observe: who is told: at the path, above it and under it, and not beside it", async () => {
+  const everything = observer("everything");
+  const limits = observer("limits");
+  const high = observer("high");
+  const low = observer("low");
+  const celsius = observer("celsius");
+  const observers: [ReturnType<typeof observer>, Path][] = [[everything, []], [limits, ["limits"]], [high, ["limits", "high"]], [low, ["limits", "low"]], [celsius, ["celsius"]]];
+  for (const [one, path] of observers) await by(house, one)("observe", [path]);
+  const counts = (): string => observers.map(([one]) => `${one.connection} ${one.told.length}`).join(", ");
+  house.store.limits.high = 31;
+  check("a change at [limits, high]: its observer and those above it are told, and not those beside it", counts() === "everything 1, limits 1, high 1, low 0, celsius 0");
+  house.changed(["limits"]);
+  check("a change at [limits]: those under it are told too", counts() === "everything 2, limits 2, high 2, low 1, celsius 0");
+  house.changed([]);
+  check("a change at []: every observer", counts() === "everything 3, limits 3, high 3, low 2, celsius 1");
+  check("each notice carries the path that changed", high.told.join(" | ") === 'changed ["limits","high"] | changed ["limits"] | changed []');
+  for (const [one, path] of observers) await by(house, one)("observe", [path, true]);
+});
+
+await group("observe: twice is once, stop, two observers, and the one that set", async () => {
+  const carol = observer("carol");
+  const dave = observer("dave");
+  await ask(by(house, carol), [
+    ["observe", [["celsius"]], "nothing"],
+    ["observe", [["celsius"]], "nothing"],
+    ["observe", [[]], "nothing"],
+  ]);
+  await by(house, dave)("observe", [["celsius"]]);
+  house.store.celsius = 23;
+  check("carol observes [celsius] twice and the env too, and is told once; so is dave", carol.told.length === 1 && dave.told.length === 1);
+  await by(house, carol)("observe", [["celsius"], true]);
+  house.store.celsius = 24;
+  check("carol stopped [celsius], and is still told through []", carol.told.length === 2);
+  await by(house, carol)("observe", [[], true]);
+  house.store.celsius = 25;
+  check("carol stopped both, and is told no more; dave still is", carol.told.length === 2 && dave.told.length === 3);
+  await ask(by(house, dave), [["set", [["celsius"], 26], "nothing"]]); // dave sets it
+  check("the one that set is told too", dave.told.length === 4 && dave.told[3] === 'changed ["celsius"]');
+  await by(house, dave)("observe", [["celsius"], true]);
+});
+
+await group("observe: an observer that is gone, or has no `changed`, is forgotten, and other answers are not looked at", async () => {
+  let unhandled = 0;
+  const count = (): void => void unhandled++;
+  process.on("unhandledRejection", count);
+  const refusing = (thrown: Error) => async () => {
+    throw thrown;
+  };
+  const erin = observer("erin", refusing(new PortalError("gone", "the connection is over")));
+  const frank = observer("frank", refusing(new PortalError("unknown", 'no action "changed"')));
+  const grace = observer("grace", refusing(new PortalError("failed", "busy")));
+  const heidi = observer("heidi", refusing(new Error("not a portal error")));
+  const ivan = observer("ivan", () => new Promise(() => {})); // never answers
+  const all = [erin, frank, grace, heidi, ivan];
+  for (const one of all) await by(house, one)("observe", [["limits"]]);
+  const set = watch(by(house)("set", [["limits", "low"], 4]));
+  await tick();
+  check("nothing waits for a notice: the set is answered while ivan has not answered its notice", set.done && set.code === undefined);
+  house.store.limits.low = 3;
+  await tick();
+  check(
+    "erin, gone, and frank, with no `changed`, were told once and are forgotten; grace, heidi and ivan are told still",
+    all.map((one) => one.told.length).join() === "1,1,2,2,2",
+  );
+  await tick();
+  process.off("unhandledRejection", count);
+  check("and no rejection is left behind", unhandled === 0);
+  for (const one of [grace, heidi, ivan]) await by(house, one)("observe", [["limits"], true]);
+});
+
+await group("changed: a path that leads to no property is a wrong argument", async () => {
+  const lines: [path: unknown, expected: string][] = [
+    [["nothing"], 'TypeError: ["nothing"] leads to no property'],
+    [["guests", "0"], 'TypeError: ["guests","0"] leads to no property'], // a path does not go into an array
+    [["limits", "middle"], 'TypeError: ["limits","middle"] leads to no property'],
+    ["celsius", 'TypeError: "celsius" leads to no property'],
+    [undefined, "TypeError: undefined leads to no property"],
+    [["limits"], "nothing"], // an object
+    [[], "nothing"], // the env itself
+  ];
+  for (const [path, expected] of lines) {
+    let came = "nothing";
+    try {
+      house.changed(path as Path);
+    } catch (thrown) {
+      came = thrown instanceof Error ? `${thrown.name}: ${thrown.message}` : String(thrown);
+    }
+    check(`changed(${JSON.stringify(path)})  ->  ${expected}${came === expected ? "" : `, but it came to ${came}`}`, came === expected);
+  }
 });
 
 finish();
