@@ -4,7 +4,11 @@
 
 Built, the package is JavaScript with its types. It is an ES module. TypeScript finds its types when the project's `moduleResolution` is `node16`, `nodenext` or `bundler`. A project that says `module: commonjs` and names no `moduleResolution` does not find them. In the repository, the files are TypeScript that Node 22.18 or later runs as they are. The package uses the portals core, [`@ceil-portals/core`](../core/README.md), and the ethers of [`@ceil-portals/ether`](../ether/README.md), and nothing else.
 
-The package is not on npm yet. [The repository's README](../README.md#taking-it) says more.
+The package is on npm. A program takes the portals core and the ethers with it:
+
+```sh
+npm install @ceil-portals/http @ceil-portals/ether @ceil-portals/core
+```
 
 ## The asking side
 

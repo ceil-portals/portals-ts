@@ -15,7 +15,11 @@ They comply with CEIL Portals, version 1, as [the portals paradigm](https://gith
 
 ## Taking it
 
-The packages are not on npm yet. This repository holds their source, and "Working in this repository", below, says how it is installed, checked and built.
+The packages are on npm. The example below needs two of them:
+
+```sh
+npm install @ceil-portals/core @ceil-portals/ether
+```
 
 Built, each package is JavaScript with its types. The packages are ES modules. TypeScript finds their types when the project's `moduleResolution` is `node16`, `nodenext` or `bundler`. A project that says `module: commonjs` and names no `moduleResolution` does not find them. Add `@ceil-portals/http` for a portal over HTTP, and `@ceil-portals/env` for an env with properties.
 
