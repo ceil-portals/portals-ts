@@ -1,0 +1,40 @@
+{
+  "name": "@ceil-portals/http",
+  "version": "0.1.0",
+  "description": "The portals core over HTTP: one side asks with fetch, the other answers requests.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ceil-portals/portals-ts.git",
+    "directory": "http"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.json",
+    "prepack": "pnpm build"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@ceil-portals/ether": "^0.1.0"
+  },
+  "peerDependencies": {
+    "@ceil-portals/core": "^0.1.0"
+  },
+  "devDependencies": {
+    "@ceil-portals/core": "0.1.0",
+    "typescript": "^5.9.3"
+  }
+}

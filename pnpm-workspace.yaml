@@ -1,0 +1,9 @@
+packages:
+  - core
+  - env
+  - ether
+  - http
+
+# A package that names another of these four gets the folder here, not a copy from npm.
+linkWorkspacePackages: true
+preferWorkspacePackages: true

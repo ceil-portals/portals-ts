@@ -1,0 +1,37 @@
+{
+  "name": "@ceil-portals/env",
+  "version": "0.1.0",
+  "description": "An env that holds its properties by name: values that are read and set, functions that are called, and objects with properties of their own.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ceil-portals/portals-ts.git",
+    "directory": "env"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.json",
+    "prepack": "pnpm build"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "@ceil-portals/core": "^0.1.0"
+  },
+  "devDependencies": {
+    "@ceil-portals/core": "0.1.0",
+    "typescript": "^5.9.3"
+  }
+}

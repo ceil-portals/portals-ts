@@ -1,0 +1,37 @@
+{
+  "name": "@ceil-portals/ether",
+  "version": "0.1.0",
+  "description": "Ethers for the portals core: each carries the frames of a portal over one medium.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ceil-portals/portals-ts.git",
+    "directory": "ether"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.json",
+    "prepack": "pnpm build"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "@ceil-portals/core": "^0.1.0"
+  },
+  "devDependencies": {
+    "@ceil-portals/core": "0.1.0",
+    "typescript": "^5.9.3"
+  }
+}
