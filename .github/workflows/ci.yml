@@ -1,0 +1,40 @@
+# The checks of the four packages, on every push to main and on every pull request.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7
+      # pnpm at the version that package.json names.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      # The core is held to the paradigm's cases, which are in a repository of their own.
+      - name: Fetch the paradigm
+        run: git clone --depth 1 https://github.com/ceil-portals/portals-paradigm.git "$RUNNER_TEMP/portals-paradigm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+        env:
+          PARADIGM: ${{ runner.temp }}/portals-paradigm
+      # What a release uploads: each package built and packed, and nothing sent.
+      - name: Pack
+        run: |
+          for package in core ether env http; do
+            pnpm --dir "$package" pack --pack-destination "$RUNNER_TEMP/packed"
+          done
+          ls -l "$RUNNER_TEMP/packed"

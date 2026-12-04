@@ -1,0 +1,91 @@
+# Publishes the four packages to npm when a version tag is pushed, and makes the GitHub release.
+#
+# To release:
+#   1. Set the new version in the package.json of core, ether, env and http: the four go out together, at one
+#      version. Where one names another, in peerDependencies and devDependencies, set that too.
+#   2. Merge it to main, and wait for CI.
+#   3. git tag -a v0.2.0 -m 0.2.0 && git push origin v0.2.0
+#
+# The tag is the version with a v before it: a tag that is not the version of all four stops the run. The checks run
+# first. Then each package that is not on npm at that version is published, so a run that failed halfway can be
+# run again.
+#
+# No token is stored. npm takes the packages by trusted publishing: each package names this repository and this
+# file as its trusted publisher, with `npm publish` allowed. That is set once for each package, on npmjs.com under
+# the package's Settings, or with npm 11.15 or later:
+#
+#   npm trust github @ceil-portals/core --repo ceil-portals/portals-ts --file release.yml --allow-publish
+#
+# and the same for ether, env and http. npm drops a trusted publisher that has not published within two days of
+# being set, so set it shortly before the first release that uses it. Renaming this file breaks it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # npm trusted publishing
+      contents: write # the GitHub release
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install --global npm@11
+
+      - name: The tag is the version of all four packages
+        run: |
+          for package in core ether env http; do
+            version=$(jq -r .version "$package/package.json")
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::$package is at $version, and the tag is $GITHUB_REF_NAME"
+              exit 1
+            fi
+          done
+
+      - name: Fetch the paradigm
+        run: git clone --depth 1 https://github.com/ceil-portals/portals-paradigm.git "$RUNNER_TEMP/portals-paradigm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+        env:
+          PARADIGM: ${{ runner.temp }}/portals-paradigm
+
+      - name: Pack
+        run: |
+          for package in core ether env http; do
+            pnpm --dir "$package" pack --pack-destination "$RUNNER_TEMP/packed"
+          done
+          ls -l "$RUNNER_TEMP/packed"
+
+      # The core first: the others name it.
+      - name: Publish to npm
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for package in core ether env http; do
+            name="@ceil-portals/$package"
+            if [ -n "$(npm view "$name@$version" version 2>/dev/null)" ]; then
+              echo "$name@$version is on npm already"
+              continue
+            fi
+            npm publish "$RUNNER_TEMP/packed/ceil-portals-$package-$version.tgz" --access public
+          done
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "${GITHUB_REF_NAME#v}" --generate-notes
