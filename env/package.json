@@ -1,6 +1,6 @@
 {
   "name": "@ceil-portals/env",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "An env that holds its properties by name: values that are read and set, functions that are called, and objects with properties of their own.",
   "license": "MIT",
   "repository": {
@@ -31,7 +31,7 @@
     "@ceil-portals/core": "^0.1.0"
   },
   "devDependencies": {
-    "@ceil-portals/core": "0.1.0",
+    "@ceil-portals/core": "0.1.1",
     "typescript": "^5.9.3"
   }
 }

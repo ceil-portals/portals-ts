@@ -1,6 +1,6 @@
 {
   "name": "@ceil-portals/http",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The portals core over HTTP: one side asks with fetch, the other answers requests.",
   "license": "MIT",
   "repository": {
@@ -32,8 +32,8 @@
     "@ceil-portals/ether": "^0.1.0"
   },
   "devDependencies": {
-    "@ceil-portals/core": "0.1.0",
-    "@ceil-portals/ether": "0.1.0",
+    "@ceil-portals/core": "0.1.1",
+    "@ceil-portals/ether": "0.1.1",
     "typescript": "^5.9.3"
   }
 }
