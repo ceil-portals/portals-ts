@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // The other side of the env through `envFromActions`, over a local ether: its four functions at a path, and `proxy`,
-// whose last name is what is done at the place before it. Each line of a table says what the far side was asked, and
-// what the call came to. Then `openEnv`, and `observe` at a place.
+// whose last name is the action performed at the place before it. Each line of a table lists what was sent to the
+// other side, and the call's result. Then `openEnv`, and `observe` at a place.
 //
 //   node tests/remote.ts
 
@@ -21,8 +21,8 @@ declare const process: {
 
 type Book = { title: string; year: number };
 
-// The thermostat of the example, with an uptime that stands still, names that are also what is done, and a value and a
-// function of the type `any`.
+// The thermostat of the example, with an uptime that never changes, names that are also action names, and a value and
+// a function of the type `any`.
 const properties = {
   celsius: createNumber({ value: 18, unit: "°C", description: "the temperature now" }),
   target: createNumber({
@@ -63,7 +63,7 @@ home.expose({ ...thermostat, allow: () => true });
 const visitor = createPortal({ ether: ether.peer() });
 const remote = await visitor.open("thermostat");
 
-// What the far side was asked: each call that `t` handed on, as JSON.
+// What was sent to the other side: each call that `t` passed on, as JSON.
 const sent: string[] = [];
 const t = envFromActions<typeof properties>({
   call: (...given: [action: string, payload?: unknown]) => {
@@ -72,7 +72,7 @@ const t = envFromActions<typeof properties>({
   },
 });
 
-/** What something done came to, as `ask` shows it, and after "throws" when it threw at once, with no promise. */
+/** The result of an action, as `ask` shows it, prefixed with "throws" when it threw immediately, with no promise. */
 const outcome = async (act: () => unknown): Promise<string> => {
   try {
     return await came(Promise.resolve(act()));
@@ -81,8 +81,8 @@ const outcome = async (act: () => unknown): Promise<string> => {
   }
 };
 
-/** Asks each line in order: a call written from `t` down, what it is called with, what the far side should be asked,
- * and what it should come to. */
+/** Runs each line in order: a call written from `t` down, its arguments, what should be sent to the other side, and the
+ * expected result. */
 const lines = async (table: [written: string, given: unknown[], sends: string, expected: string][]): Promise<void> => {
   for (const [written, given, sends, expected] of table) {
     sent.length = 0;
@@ -101,7 +101,7 @@ await group("the four functions, at a path", async () => {
   await lines([
     ["schema", [], '["schema"]', whole],
     ["schema", [["limits", "high"]], '["schema"]', high], // the node there, found by `key`
-    ["schema", [["limits", "middle"]], '["schema"]', "unknown"], // nothing there, as the env answers a path with nothing
+    ["schema", [["limits", "middle"]], '["schema"]', "unknown"], // nothing there, as the env replies to such a path
     ["get", [], '["get",[]]', '{"celsius":18,"target":21,"name":"hall","limits":{"low":5,"high":30},"uptime":3,"words":{"get":1,"set":2,"then":"later"},"shelf":[{"title":"Solaris","year":1961}]}'],
     ["get", [["limits", "high"]], '["get",["limits","high"]]', "30"],
     ["set", [["target"], 25], '["set",[["target"],25]]', "nothing"],
@@ -123,11 +123,11 @@ await group("proxy: each name a step, and the last one what is done at the place
     ["proxy.limits.high.schema", [], '["schema"]', high],
     ["proxy.limits.middle.schema", [], '["schema"]', "unknown"],
     ["proxy.nudge.call", [2], '["call",[["nudge"],2]]', "27"],
-    // a property named as what is done is one more step
+    // a property named like an action is one more step
     ["proxy.words.get.get", [], '["get",["words","get"]]', "1"],
     ["proxy.words.set.set", [5], '["set",[["words","set"],5]]', "nothing"],
     ["proxy.words.get", [], '["get",["words"]]', '{"get":1,"set":5,"then":"later"}'],
-    ["get", [["words", "then"]], '["get",["words","then"]]', '"later"'], // `then` is reached by the list
+    ["get", [["words", "then"]], '["get",["words","then"]]', '"later"'], // `then` is reached with the list
     // the names that a plain object inherits are names like any other, and the env has none of them
     ["proxy.constructor.get", [], '["get",["constructor"]]', "unknown"],
     ["proxy.__proto__.get", [], '["get",["__proto__"]]', "unknown"],
@@ -136,14 +136,14 @@ await group("proxy: each name a step, and the last one what is done at the place
 
 await group("refusals", async () => {
   await lines([
-    // what the far side refuses arrives as it is
-    ["proxy.target.set", [99], '["set",[["target"],99]]', "failed: outside the limits"], // the env's own `set`, in its words
+    // what the other side rejects arrives unchanged
+    ["proxy.target.set", [99], '["set",[["target"],99]]', "failed: outside the limits"], // what the env's own `set` threw
     ["proxy.limits.set", [{ low: 1, high: 2 }], '["set",[["limits"],{"low":1,"high":2}]]', "denied"], // an object is not set as a whole
-    // a call that does not end in one of the five throws at once, and nothing is sent
-    ["proxy.target.put", [1], "nothing", 'throws unknown: ["target","put"] does not end in one of schema, get, set, call, observe'],
-    ["proxy.target.toString", [], "nothing", 'throws unknown: ["target","toString"] does not end in one of schema, get, set, call, observe'], // nor in what a plain object inherits
-    ["proxy", [], "nothing", "throws unknown: [] does not end in one of schema, get, set, call, observe"], // the root has no last name
-    ["proxy.nudge", [2], "nothing", 'throws unknown: ["nudge"] does not end in one of schema, get, set, call, observe'], // a function is called with `call`
+    // a call that does not end in one of the five throws immediately, and nothing is sent
+    ["proxy.target.put", [1], "nothing", 'throws unknown: ["target","put"] must end with one of schema, get, set, call, observe'],
+    ["proxy.target.toString", [], "nothing", 'throws unknown: ["target","toString"] must end with one of schema, get, set, call, observe'], // nor in what a plain object inherits
+    ["proxy", [], "nothing", "throws unknown: [] must end with one of schema, get, set, call, observe"], // the root has no last name
+    ["proxy.nudge", [2], "nothing", 'throws unknown: ["nudge"] must end with one of schema, get, set, call, observe'], // a function is called with `call`
   ]);
 });
 
@@ -155,9 +155,9 @@ await group("a place turned into text or JSON", async () => {
   const place = t.proxy.target;
   const answers = [await outcome(() => String(place)), await outcome(() => `${place}`), await outcome(() => JSON.stringify(place))];
   await tick();
-  await tick(); // a turn or two, for a rejection that nobody handled to be told
+  await tick(); // a tick or two, for an unhandled rejection to be reported
   process.off("unhandledRejection", count);
-  const expected = ["toString", "toString", "toJSON"].map((name) => `throws unknown: ["target","${name}"] does not end in one of schema, get, set, call, observe`);
+  const expected = ["toString", "toString", "toJSON"].map((name) => `throws unknown: ["target","${name}"] must end with one of schema, get, set, call, observe`);
   const shown = "String(place), a template string with it, and JSON.stringify(place) each throw that error at once";
   check(answers.join() === expected.join() ? shown : `${shown}, but they came to ${answers.join(" | ")}`, answers.join() === expected.join());
   check("and nothing is sent, and no rejection is left behind", sent.length === 0 && unhandled === 0);
@@ -206,9 +206,9 @@ await group("a value of a type of the program's own: read and set as one value, 
   side.close();
 });
 
-// ── being told of a change: `openEnv`, and `observe` at a place ──
+// ── change notifications: `openEnv`, and `observe` at a place ──
 
-let uptime = 3; // the program's own, behind `get`: a reading below zero fails
+let uptime = 3; // the application's own variable, behind `get`: a reading below zero fails
 const houseProperties = {
   celsius: createNumber({ value: 18, unit: "°C" }),
   limits: createObject({ low: createNumber({ value: 5, writable: true }), high: createNumber({ value: 30, writable: true }) }),
@@ -223,7 +223,7 @@ const houseProperties = {
 const house = createEnv({ id: "house", properties: houseProperties });
 home.expose({ ...house, allow: () => true });
 
-// What the env was asked through the remote that `openEnv` gives: each call that its side sent, as JSON.
+// What was sent to the env through the remote that `openEnv` returns: each call that its side sent, as JSON.
 const asked: string[] = [];
 const recording = {
   open: async (target: string | OpenOptions): Promise<Side> => {
@@ -237,12 +237,12 @@ const recording = {
 };
 const watched = await openEnv<typeof houseProperties>(recording, "house");
 
-/** What the functions that observe were handed, each after a name, as JSON. */
+/** What the observing functions were called with, each after a name, as JSON. */
 const seen: string[] = [];
 const seeing = (name: string) => (value: unknown): void => void seen.push(`${name} ${JSON.stringify(value)}`);
 
-/** Makes a change, waits until all that it set off has run, and checks what the env was asked and what the functions
- * were handed, each in sorted order. */
+/** Makes a change, waits until everything that it triggered has run, and checks what was sent to the env and what the
+ * functions were called with, each in sorted order. */
 const after = async (written: string, change: () => unknown, reads: string[], handed: string[]): Promise<void> => {
   asked.length = 0;
   seen.length = 0;
@@ -287,7 +287,7 @@ await group("several functions at one place are one observation", async () => {
   const kept = seeing("first");
   const one = await watched.proxy.limits.high.observe(kept);
   const two = await watched.observe(["limits", "high"], seeing("second"));
-  const three = await watched.proxy.limits.high.observe(kept); // the same function once more is told as one of its own
+  const three = await watched.proxy.limits.high.observe(kept); // the same function again counts as a separate one
   check("three functions at [limits, high], and one observe was sent", asked.join(" ") === '["observe",[["limits","high"]]]');
   await after("a change there: one read, and each function once", () => (house.store.limits.high = 26), ['["get",["limits","high"]]'], ["first 26", "first 26", "second 26"]);
   await after("one stops: nothing is sent", () => one(), [], []);
@@ -351,8 +351,8 @@ await group("a function that throws: its error is the program's own, thrown agai
 
 await group("observe on a remote that envFromActions made alone: no notice can come, and nothing is sent", async () => {
   await lines([
-    ["proxy.target.observe", [() => {}], "nothing", "unknown: this remote is not told of changes: enter the env with openEnv"],
-    ["observe", [["target"], () => {}], "nothing", "unknown: this remote is not told of changes: enter the env with openEnv"],
+    ["proxy.target.observe", [() => {}], "nothing", "unknown: this remote is not notified of changes: enter the env with openEnv"],
+    ["observe", [["target"], () => {}], "nothing", "unknown: this remote is not notified of changes: enter the env with openEnv"],
   ]);
 });
 
@@ -361,7 +361,7 @@ await group("openEnv: the program's own actions come along, and ones that name `
   const refused = await outcome(() => openEnv(visitor, { id: "house", actions: { changed: () => {} } }));
   check(
     "actions that name `changed`: the promise rejects with a TypeError, and nothing is entered",
-    refused === 'TypeError: "changed" is the action that openEnv brings' && visitor.state().connections.size === keys.size,
+    refused === 'TypeError: actions must not include "changed": openEnv provides it' && visitor.state().connections.size === keys.size,
   );
   const brought = await openEnv(visitor, { id: "house", actions: { ping: () => "pong" } });
   const [made] = [...visitor.state().connections.values()].filter((connection) => !keys.has(connection.key));
@@ -376,7 +376,7 @@ await group("close: the visitor leaves, and no notice comes any more", async () 
   await watched.proxy.celsius.observe(seeing("celsius"));
   watched.close();
   await after("a change after close", () => (house.store.celsius = 24), [], []);
-  check("a call after close rejects with gone", (await outcome(() => watched.proxy.celsius.get())) === "gone: the connection is over");
+  check("a call after close rejects with gone", (await outcome(() => watched.proxy.celsius.get())) === "gone: the connection is closed");
   await tick();
   process.off("unhandledRejection", count);
   check("and no rejection is left behind, on either side", unhandled === 0);

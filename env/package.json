@@ -1,7 +1,7 @@
 {
   "name": "@ceil-portals/env",
   "version": "0.1.1",
-  "description": "An env that holds its properties by name: values that are read and set, functions that are called, and objects with properties of their own.",
+  "description": "An env that holds named properties: values that are read and set, functions that are called, and objects with their own properties.",
   "license": "MIT",
   "repository": {
     "type": "git",

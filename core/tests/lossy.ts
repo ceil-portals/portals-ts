@@ -1,11 +1,11 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// Two portals whose frames are lost, doubled and reordered on their way to a local ether, and whose connections have
-// their frame sent again while they have entries that are not confirmed: every call still comes to its value, and
-// every action runs once.
+// Two portals whose frames are lost, duplicated and reordered on their way to a local ether, and whose connections
+// resend their frame while they have unacknowledged entries: every call still resolves to its value, and every action
+// runs once.
 //
-// The chances come from a seed, and each portal draws its numbers from a count of its own, so every run is the same.
+// The chances come from a seed, and each portal draws its numbers from its own counter, so every run is the same.
 //
 //   FRAMES_OUT=frames.jsonl node tests/lossy.ts
 //
@@ -19,7 +19,7 @@ type Chances = { lose?: number; double?: number; reorder?: number };
 
 const chances = { lose: 0.2, double: 0.2, reorder: 0.2 };
 
-/** A random number from 0 up to 1, the same sequence for the same seed. */
+/** A random number from 0 up to 1, with the same sequence for the same seed. */
 const seeded = (seed: number) => (): number => {
   seed = (seed + 0x6d2b79f5) | 0;
   let mixed = Math.imul(seed ^ (seed >>> 15), seed | 1);
@@ -27,8 +27,8 @@ const seeded = (seed: number) => (): number => {
   return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
 };
 
-/** A rough way out: what it is handed is lost, is done twice, or waits until a later one has passed it, each by its
- * chance from 0 to 1 and by the seed. */
+/** A rough way out: each function passed to it is dropped, runs twice, or waits until a later one has passed it, each
+ * by its chance from 0 to 1 and by the seed. */
 const rough = ({ lose = 0, double = 0, reorder = 0 }: Chances, seed: number) => {
   const chance = seeded(seed);
   const held: (() => void)[] = []; // what waits for a later one to pass it
@@ -43,7 +43,7 @@ const rough = ({ lose = 0, double = 0, reorder = 0 }: Chances, seed: number) => 
 };
 
 await group("the rough way out", async () => {
-  /** What is left of fifty frames, handed to a rough way out one after the other. */
+  /** What is left of fifty frames, passed to a rough way out one after the other. */
   const arrivals = (seed: number): number[] => {
     const out = rough(chances, seed);
     const arrived: number[] = [];
@@ -74,8 +74,9 @@ await group("the local ether", async () => {
 });
 
 await group("sending again", async () => {
-  // Two ends of one medium hold a connection with nothing left to confirm. A third portal is on an end with no peer:
-  // its frames reach nobody, so the `@enter` of its visit is never confirmed. A clock asks all three to send again.
+  // Two ends of one medium hold a connection with nothing left to acknowledge. A third portal is on an end with no
+  // peer: its frames reach nobody, so the `@enter` of its visit is never acknowledged. A timer asks all three to
+  // resend.
   const medium = createLocalEther();
   const nowhere = createLocalEther();
   const home = createPortal({ ether: medium, extend: { random: counting() } });
@@ -104,9 +105,9 @@ await group("sending again", async () => {
 
 const numbers = Array.from({ length: 200 }, (_, n) => n);
 
-/** Two portals that each expose actions under a name and visit the other's: 200 calls each way at once, then 30 one
- * after the other, each with a call back in the middle. Every frame of theirs goes a rough way out to the ether, and
- * every 5 milliseconds each portal sends again what is not confirmed. Gives what the calls came to, how often each
+/** Two portals that each expose actions under a name and visit the other's: 200 calls each way at the same time, then
+ * 30 one after the other, each with a call back in the middle. Every frame of theirs goes a rough way out to the ether,
+ * and every 5 milliseconds each portal resends what is unacknowledged. Returns the results of the calls, how often each
  * action ran, and how many frames were sent. */
 const run = async (how: Chances) => {
   const ether = createLocalEther();
@@ -124,7 +125,7 @@ const run = async (how: Chances) => {
       }),
     });
   const [left, right] = [portalOn(ether, 0), portalOn(ether.peer(), 1000)];
-  // The medium loses frames without saying so, and the core keeps no clock: this one has each portal send again.
+  // The medium silently loses frames, and the core has no resend timer, so this one makes each portal resend.
   const clock = setInterval(() => {
     left.send();
     right.send();

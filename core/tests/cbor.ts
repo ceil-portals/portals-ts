@@ -1,10 +1,10 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// `cbor` against the bytes of the portals library in C: every frame that two programs on it, a host and a visitor,
-// sent each other in one run, unpacked to frames written out by hand, and packed back to the same bytes. Then payloads of
-// every kind, and what a portal does with bytes that have a part it cannot read: the check is the ether, and hands a
-// portal frames written by hand, as bytes.
+// `cbor` against the bytes of the portals library in C: every frame that two programs using it, a host and a visitor,
+// sent each other in one run, unpacked to frames written out by hand, and packed back to the same bytes. Then payloads
+// of every kind, and what a portal does with bytes that have a part it cannot read: the test acts as the ether, and
+// passes a portal hand-written frames as bytes.
 //
 //   FRAMES_OUT=frames.jsonl node tests/cbor.ts
 //
@@ -17,7 +17,7 @@ const same = (one: unknown, other: unknown): boolean => JSON.stringify(one) === 
 const hexOf = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const bytesOf = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 
-/** A portal over `cbor` whose ether is the check: what it sends waits in `sent`, and is kept as JSON text. */
+/** A portal over `cbor` whose ether is the test: what it sends waits in `sent`, and is recorded as JSON text. */
 const node = (extend: Extension = {}) => {
   const sent: Uint8Array[] = [];
   const ether: Ether<Uint8Array> = {
@@ -37,8 +37,8 @@ const { portal } = node();
 
 const V1 = "59606f76b8930dce", V2 = "a4bab82543c619ae"; // the C visitor's ids in its two visits
 
-/** The 46 bytes of the example of the portals paradigm, then every frame that two programs on the C library, a host
- * and a visitor, sent each other in one run, each once, in the order they were sent, with the frame it is. */
+/** The 46 bytes of the portals paradigm's example, then every frame that two programs using the C library, a host and
+ * a visitor, sent each other in one run, each once, in the order they were sent, each with the frame that it holds. */
 const C_FRAMES: [string, object][] = [
   ["85006673656e736f7270336131616136653233666535343032310381518419a00303004aa16763656c7369757315", { from: "sensor", to: "3a1aa6e23fe54021", sync: 3, queue: [{ index: 40963, reply: 3, payload: { celsius: 21 } }] }],
   ["850070353936303666373662383933306463656673656e736f7200814982016640656e746572", { from: V1, to: "sensor", sync: 0, queue: [{ index: 1, call: "@enter" }] }],
@@ -89,7 +89,7 @@ await group("the frames of the C library", () => {
   check("those frames, packed, are the very bytes that C wrote", written.length === C_FRAMES.length);
 });
 
-// ── CBOR written out by hand, as hex: each function gives one item ─────────────
+// ── CBOR written out by hand, as hex: each function returns one item ───────────
 
 const encoder = new TextEncoder();
 /** The head of an item: its major type, and a number below 65536. */
@@ -106,7 +106,7 @@ const carrying = (payload: string): string => list(uint(0), text("a"), text("b")
 const payloadIn = (hex: string): unknown => (portal.unpack(bytesOf(hex)) as { queue: { payload?: unknown }[] }).queue[0].payload;
 const alike = (one: unknown, other: unknown): boolean =>
   one instanceof Uint8Array ? other instanceof Uint8Array && hexOf(one) === hexOf(other) : typeof one === "number" ? Object.is(one, other) : same(one, other);
-/** The values that pack to these bytes, and come back from them as they were. */
+/** The values that pack to these bytes, and unpack from them unchanged. */
 const kept = (table: [unknown, string][]): unknown[] =>
   table.filter(([value, hex]) => {
     const packed = portal.pack({ from: "a", to: "b", sync: 0, queue: [{ index: 1, call: "c", payload: value }] }) as Uint8Array;
@@ -159,28 +159,29 @@ await group("payloads", () => {
 });
 
 // ── what a portal does with a part that it cannot read ────────────────────────
-// The host "sensor" counts from 50000, so the frames of the visitor that it let in carry the sync 50000.
+// The host "sensor" counts from 50000, so the frames of the visitor that it accepted carry the sync 50000.
 
 const VISITOR = "3a1aa6e23fe54021";
 let bumps = 0;
 
 type Sent = { sync?: number; queue?: { index: number; reply?: number; payload?: unknown }[]; error?: { code: string } };
-/** What a portal has sent since the last time this was asked, unpacked. */
+/** What a portal has sent since the last call, unpacked. */
 const out = (from: { sent: Uint8Array[] }): Sent[] => from.sent.splice(0).map((data) => portal.unpack(data) as Sent);
-/** The code of each ended frame, and nothing for a connection frame. */
+/** The code of each ended frame, and an empty string for a connection frame. */
 const ended = (frames: Sent[]): string => frames.map((frame) => frame.error?.code ?? "").join();
 
-/** Hands frames written out by hand to a portal, one at a time, and waits for what they set off. */
+/** Passes hand-written frames to a portal, one at a time, and waits for what they trigger. */
 const hand = async (to: { portal: Portal }, ...frames: string[]): Promise<void> => {
   for (const frame of frames) to.portal.receive({ data: bytesOf(frame) });
   await tick();
 };
 
-/** A frame of the visitor to the sensor: [0, VISITOR, "sensor", sync, [entry, ...]], each entry given bare. */
+/** A frame of the visitor to the sensor: [0, VISITOR, "sensor", sync, [entry, ...]], each entry given unwrapped. */
 const visiting = (entries: string[], sync = uint(50000)): string => list(uint(0), text(VISITOR), text("sensor"), sync, list(...entries.map(wrap)));
 const bump = (index: number): string => list(uint(index), text("bump"));
 
-/** The host "sensor" with the visitor let in: what it has sent so far is dropped. `closed`: how its connections ended. */
+/** The host "sensor" with the visitor accepted. What it has sent so far is dropped, and `closed` lists how its
+ * connections ended. */
 const sensor = async () => {
   const s = { ...node({ random: () => 49999 }), closed: [] as string[] };
   s.portal.expose({
@@ -196,12 +197,12 @@ const sensor = async () => {
 
 await group("a head that cannot be read", async () => {
   const heads = [
-    visiting([bump(2)], text("50000")), // a sync that is text
+    visiting([bump(2)], text("50000")), // a sync that is a string
     visiting([bump(2)], "1b000000000000c350"), // 50000 in 9 bytes
     visiting([bump(2)], "39c34f"), // -50000
     list(uint(0), text(VISITOR), text("sensor"), uint(50000)), // no queue
     list(uint(0), text(VISITOR), text("sensor"), uint(50000), "a0"), // a queue that is a map
-    list(uint(0), text(VISITOR), text("sensor"), uint(50000), `9f${wrap(bump(2))}ff`), // a queue that does not state its length
+    list(uint(0), text(VISITOR), text("sensor"), uint(50000), `9f${wrap(bump(2))}ff`), // an indefinite-length queue
   ];
   bumps = 0;
   const said: string[] = [];
@@ -222,17 +223,17 @@ await group("a head that cannot be read", async () => {
 await group("an entry that cannot be read", async () => {
   // Each is the next entry, after one that runs and before one that would run.
   const broken = [
-    list(text("x"), text("bump")), // an index that is text
+    list(text("x"), text("bump")), // an index that is a string
     list(uint(0), text("bump")), // an index of 0
     list("1b0000000000000003", text("bump")), // an index in 9 bytes
-    uint(3), // not a list
-    "820364", // cut short inside its wrapper: [3, a text of 4 bytes that are not there
-    list(uint(3), list()), // a second item that is neither text nor a number
+    uint(3), // not an array
+    "820364", // cut short inside its wrapper: [3, a string of 4 bytes that are not there
+    list(uint(3), list()), // a second item that is neither a string nor a number
     list(uint(3), text("echo"), uint(1)), // a payload that is not wrapped
     ...["c100", "f7", "f0", "9f01ff", "0102", "a10102", "8201"].map((payload) => list(uint(3), text("echo"), wrap(payload))), // a tag, undefined, another
-    // simple value, a list that does not state its length, two values, a key that is a number, a value cut short
-    list(uint(3), uint(1), text("x")), // a reply whose code is text
-    list(uint(3), uint(1), uint(3), wrap("00")), // an error whose message is not text
+    // simple value, an indefinite-length array, two values, a key that is a number, a value cut short
+    list(uint(3), uint(1), text("x")), // a reply whose code is a string
+    list(uint(3), uint(1), uint(3), wrap("00")), // an error whose message is not a string
     list(uint(3), uint(1), uint(0), text("x")), // a value that is not wrapped
   ];
   bumps = 0;
@@ -289,8 +290,8 @@ await group("the ended frame", async () => {
     list(uint(3), text(VISITOR), text("sensor"), uint(9), text("busy")), // a code that has no name
     list(uint(3), text(VISITOR), text("sensor"), uint(0)), // the code 0
     list(uint(3), text(VISITOR), text("sensor")), // no code
-    list(uint(3), text(VISITOR), text("sensor"), uint(4), wrap("00")), // a message that is not text
-    list(uint(3), text(VISITOR), text("sensor"), text("x"), text("y")), // a code that is text
+    list(uint(3), text(VISITOR), text("sensor"), uint(4), wrap("00")), // a message that is not a string
+    list(uint(3), text(VISITOR), text("sensor"), text("x"), text("y")), // a code that is a string
   ];
   const closed: string[] = [];
   let answered = 0;

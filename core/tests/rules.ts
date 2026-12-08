@@ -1,16 +1,16 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// The rules of version 1, one by one. The check is the ether: it hands a portal frames written by hand, and reads
+// The rules of version 1, one by one. The test acts as the ether: it passes a portal hand-written frames, and reads
 // what the portal sends. Frames are carried one at a time, so every run is the same.
 //
-// The host is "sensor". Its action `bump` counts how often it ran. The numbers are planned through `random`: the
-// sensor counts each connection it begins from the next of the numbers it was made with, and a visitor's two draws
-// make the id VISITOR.
+// The host is "sensor". Its action `bump` counts how often it ran. The numbers are fixed in advance through `random`:
+// the sensor counts each connection it begins from the next of the numbers it was created with, and a visitor's two
+// draws make the id VISITOR.
 //
 //   FRAMES_OUT=frames.jsonl node tests/rules.ts
 //
-// also appends every frame that a portal sent to the file, one per line. The frames a check writes by hand are not
+// also appends every frame that a portal sent to the file, one per line. The frames that a test writes by hand are not
 // among them.
 
 import { createPortal, PortalError, type Connection, type Exposed, type Extension, type Portal } from "../src/index.ts";
@@ -21,21 +21,21 @@ type SentError = { code: string; message?: string };
 type SentEntry = { index: number; call?: string; reply?: number; payload?: unknown; error?: SentError };
 type Sent = { from: string; to: string; sync?: number; queue?: SentEntry[]; error?: SentError };
 
-/** A portal, the frames it sent that nobody has carried yet, and the connections it was told have opened and are over. */
+/** A portal, the frames it sent that nobody has carried yet, and the connections its callbacks saw open and end. */
 type Node = { portal: Portal; sent: Sent[]; opened: string[]; closed: string[] };
 
 const VISITOR = "3a1aa6e23fe54021";
 let bumps = 0;
 
-/** A portal whose ether is the check: what it sends waits in `sent`. */
+/** A portal whose ether is the test: what it sends waits in `sent`. */
 const node = (extend: Extension): Node => {
   const sent: Sent[] = [];
   const portal = createPortal({ ether: { etherAttach: () => {}, etherSend: ({ data }) => void sent.push(JSON.parse(keep(data))) }, extend });
   return { portal, sent, opened: [], closed: [] };
 };
 
-/** The host "sensor" on a portal of its own, after a start or a restart. Each connection it begins counts from the
- * next of `starts`, then from 7. */
+/** The host "sensor" on its own portal, after a start or a restart. Each connection it begins counts from the next
+ * of `starts`, then from 7. */
 const sensor = (starts: number[], extra: Partial<Exposed> = {}): Node => {
   const s = node({ random: () => (starts.shift() ?? 7) - 1 });
   s.portal.expose({
@@ -53,27 +53,27 @@ const sensor = (starts: number[], extra: Partial<Exposed> = {}): Node => {
 /** A visitor whose id is always VISITOR. */
 const visitor = (): Node => node({ random: drawn([0x3a1aa6e2, 0x3fe54021]) });
 
-/** What a portal has sent since the last time this was asked. */
+/** What a portal has sent since the last call. */
 const out = (from: Node): Sent[] => from.sent.splice(0);
 
-/** A portal's one connection: its record, as the state has it. */
+/** A portal's only connection: its record, as stored in the state. */
 const one = (from: Node): Connection => [...from.portal.state().connections.values()][0];
 
-/** Has a portal's one connection send its frame again, as an ether does over a medium that can lose a frame, and
- * waits until the frame has left. */
+/** Makes a portal's only connection resend its frame, as an ether does over a medium that can lose a frame, and waits
+ * until the frame has left. */
 const sendAgain = async (from: Node): Promise<void> => {
   from.portal.send(one(from));
   await tick();
 };
 
-/** Hands frames to a portal on its link 1, one at a time, and waits for what they set off. A frame that is not text
- * is a JSON value. */
+/** Passes frames to a portal on its link 1, one at a time, and waits for what they trigger. A frame that is not a
+ * string is a JSON value. */
 const carry = async (frames: unknown[], to: Node, arrival: { who?: unknown; shared?: boolean } = {}): Promise<void> => {
   for (const frame of frames) to.portal.receive({ data: typeof frame === "string" ? frame : JSON.stringify(frame), link: 1, ...arrival });
   await tick();
 };
 
-/** Carries what each of two portals has sent to the other, until neither has more to say. */
+/** Carries what each of two portals has sent to the other, until neither has more to send. */
 const settle = async (one: Node, other: Node): Promise<void> => {
   await tick();
   while (one.sent.length + other.sent.length > 0) {
@@ -82,13 +82,13 @@ const settle = async (one: Node, other: Node): Promise<void> => {
   }
 };
 
-/** The code of each frame that ends a connection, and nothing for a connection frame. */
+/** The code of each frame that ends a connection, and an empty string for a connection frame. */
 const ended = (frames: Sent[]): string => frames.map((frame) => frame.error?.code ?? "").join();
 
 const same = (one: unknown, other: unknown): boolean => JSON.stringify(one) === JSON.stringify(other);
 
-/** A visitor that has entered the sensor, with both sides quiet: the connection has opened, and nothing waits to be
- * confirmed. `first` is the visitor's first frame. */
+/** A visitor that has entered the sensor, with both sides quiet: the connection has opened, and nothing is waiting to
+ * be acknowledged. `first` is the visitor's first frame. */
 const entered = async (starts: number[], extra?: Partial<Exposed>) => {
   const v = visitor();
   const s = sensor(starts, extra);
@@ -125,7 +125,7 @@ await group("rule 1", async () => {
   check("rule 1: the id is two draws of random, and the host answers under its fixed id", first[0]?.from === VISITOR && out(s)[0]?.from === "sensor");
 });
 
-// ── the beginning ─────────────────────────────────────────────────────────────
+// ── beginning a connection ────────────────────────────────────────────────────
 await group("rule 2", async () => {
   const v = visitor();
   const opening = watch(v.portal.open("sensor"));
@@ -143,7 +143,7 @@ await group("rule 2", async () => {
     more.length === 2 && more.every((frame) => same(frame, first[0])) && !opening.done,
   );
 
-  // A call that is made through the members before the visitor is let in.
+  // A call that is made through the members before the visitor is accepted.
   bumps = 0;
   const w = visitor();
   const s = sensor([50000]);
@@ -229,7 +229,7 @@ await group("rule 3, not let in", async () => {
 });
 
 await group("rule 4", async () => {
-  // An error in the reply. The host's own reply is not delivered: an error in its place is.
+  // An error in the reply. The host's own reply is not delivered, and an error is delivered in its place.
   const v = visitor();
   const s = sensor([50000, 300]);
   const opening = watch(v.portal.open("sensor"));
@@ -240,7 +240,7 @@ await group("rule 4", async () => {
   await carry([{ from: "sensor", to: VISITOR, sync: 1, queue: [{ index: 50000, reply: 1, error: { code: "denied", message: "not now" } }] }], v);
   const said = out(v);
   await carry(said, s);
-  await carry(first, s); // the same first frame once more: a beginning again only if the host dropped the connection
+  await carry(first, s); // the same first frame once more, which begins a connection again only if the host dropped the connection
   check(
     "rule 4: an error in the reply to @enter means not let in: open rejects with it, and the visitor's ended frame passes it on",
     opening.code === "denied" && same(said, [{ from: VISITOR, to: "sensor", error: { code: "denied", message: "not now" } }]),
@@ -277,7 +277,7 @@ await group("rule 4", async () => {
 
 // ── rule 5, in four runs: a host that restarts, and frames that come late ────
 await group("rule 5, a", async () => {
-  // a. The host restarts, and the visitor says its unconfirmed call again.
+  // a. The host restarts, and the visitor resends its unacknowledged call.
   bumps = 0;
   const { v, s, host } = await entered([50000]);
   const asked = watch(host.call("bump"));
@@ -293,7 +293,7 @@ await group("rule 5, a", async () => {
   check("rule 5: a. bump ran once", bumps === 1);
 });
 await group("rule 5, b", async () => {
-  // b. As a, and a copy of the first frame arrives after the restart, before the call is said again.
+  // b. As in a, and a copy of the first frame arrives after the restart, before the call is resent.
   bumps = 0;
   const { v, s, host, first } = await entered([50000]);
   const asked = watch(host.call("bump"));
@@ -327,11 +327,11 @@ await group("rule 5, c", async () => {
   check("rule 5: c. enter, call, leave, and the same frames once more: bump ran once", asked.value === 1 && bumps === 1 && ended(out(s)) === "gone");
 });
 await group("rule 5, d", async () => {
-  // d. As b with nothing left to confirm. Then the visitor makes a new call.
+  // d. As in b, with nothing left to acknowledge. Then the visitor makes a new call.
   bumps = 0;
   const { v, s, host, first } = await entered([50000]);
   const one = watch(host.call("bump"));
-  await settle(v, s); // the call, its reply, and the visitor confirms the reply: nothing is left to confirm
+  await settle(v, s); // the call, its reply, and the visitor acknowledges the reply: nothing is left to acknowledge
   const restarted = sensor([100]);
   await carry(first, restarted);
   out(restarted);
@@ -343,7 +343,7 @@ await group("rule 5, d", async () => {
   check("rule 5: d. a new call after the restart and the late first frame: gone", one.value === 1 && ended(answer) === "gone" && asked.code === "gone" && bumps === 1);
 });
 
-// ── rule 5: which sync the host takes entries from ────────────────────────────
+// ── rule 5: which sync the host accepts entries from ──────────────────────────
 await group("rule 5", async () => {
   const v = visitor();
   const s = sensor([50000]);
@@ -369,7 +369,7 @@ await group("rule 5", async () => {
   const one = await bumped();
   await carry([after(49999)], one);
   const below = out(one);
-  await carry([after(50001)], one); // a frame that the connection would have taken
+  await carry([after(50001)], one); // a frame that the connection would have accepted
   check("rule 5: a sync below the first index is answered gone, and the connection is forgotten", ended(below) === "gone" && ended(out(one)) === "gone" && bumps === 1);
 
   bumps = 0;
@@ -390,7 +390,7 @@ await group("rule 5", async () => {
   check("rule 5: and the connection goes on: the same entry under a right sync runs", bumps === 2);
 
   const four = await bumped();
-  await carry([{ from: VISITOR, to: "sensor", sync: 50001, queue: [] }], four); // all of the host's entries are confirmed
+  await carry([{ from: VISITOR, to: "sensor", sync: 50001, queue: [] }], four); // all of the host's entries are acknowledged
   const quiet = out(four).length;
   await carry([{ from: VISITOR, to: "sensor", sync: 0, queue: [] }], four);
   check(
@@ -476,7 +476,7 @@ await group("rule 9", async () => {
   );
 });
 
-// ── the end ───────────────────────────────────────────────────────────────────
+// ── ending a connection ───────────────────────────────────────────────────────
 await group("rule 10", async () => {
   const { v, s, host } = await entered([50000]);
   host.close();
@@ -529,7 +529,7 @@ await group("rule 11", async () => {
 });
 
 await group("rule 12", async () => {
-  // The host's next index is put at the top through the state: its entries would take ages to count there.
+  // The host's next index is set to the largest number through the state, because counting up to it would take ages.
   bumps = 0;
   const { s } = await entered([50000]);
   one(s).next = 4294967295;
@@ -540,21 +540,21 @@ await group("rule 12", async () => {
   check("rule 12: numbers go up to 4294967295, and a side reads any number up to there", top?.queue?.[0]?.index === 4294967295 && bumps === 2);
   check(
     "rule 12: a host that would need a larger number ends the connection with gone, after the action has run",
-    same(over, [{ from: "sensor", to: VISITOR, error: { code: "gone", message: "out of numbers" } }]) && s.closed.join() === "gone:out of numbers",
+    same(over, [{ from: "sensor", to: VISITOR, error: { code: "gone", message: "index limit reached" } }]) && s.closed.join() === "gone:index limit reached",
   );
 
   const w = await entered([50000]);
   one(w.v).next = 4294967295;
-  const last = watch(w.host.call("bump")); // it takes 4294967295
+  const last = watch(w.host.call("bump")); // it gets the index 4294967295
   const beyond = watch(w.host.call("bump")); // it would need 4294967296
   await tick();
   check(
     "rule 12: a visitor that would need a larger number ends the connection with gone, and its calls that wait reject with gone",
-    ended(out(w.v)) === "gone" && last.code === "gone" && beyond.code === "gone" && w.v.closed.join() === "gone:out of numbers",
+    ended(out(w.v)) === "gone" && last.code === "gone" && beyond.code === "gone" && w.v.closed.join() === "gone:index limit reached",
   );
 });
 
-// ── what a reader does with what it cannot read ───────────────────────────────
+// ── handling unreadable input ─────────────────────────────────────────────────
 await group("rule 13", async () => {
   bumps = 0;
   const { s } = await entered([50000]);
@@ -575,13 +575,13 @@ await group("rule 13", async () => {
 });
 
 await group("rule 14", async () => {
-  // Keys that it does not know: at the top of a frame, and in an entry.
+  // Unknown keys, at the top of a frame and in an entry.
   bumps = 0;
   const one = await entered([50000]);
   await carry([{ ...right, trace: "abc", queue: [{ index: 2, call: "bump", note: "x" }] }], one.s);
   check("rule 14: a key that it does not know is ignored, in a frame and in an entry", bumps === 1 && out(one.s)[0]?.queue?.[0]?.reply === 2);
 
-  // A code that it does not know: in a reply, and in the ended frame.
+  // An unknown code, in a reply and in the ended frame.
   const two = await entered([50000]);
   const asked = watch(two.host.call("bump"));
   await tick();
@@ -628,11 +628,11 @@ await group("rule 15", async () => {
   const heads = [
     { ...right, sync: "50000" }, // a sync that is not a number
     { ...right, sync: 4294967296 }, // a number above the largest
-    { ...right, sync: 50000.5 }, // a number that is not whole
+    { ...right, sync: 50000.5 }, // a number that is not an integer
     { ...right, sync: -1 },
     { ...right, sync: null },
     { from: VISITOR, to: "sensor", queue: right.queue }, // no sync
-    { ...right, queue: { index: 2, call: "bump" } }, // a queue that is not a list
+    { ...right, queue: { index: 2, call: "bump" } }, // a queue that is not an array
     { ...right, queue: null },
   ];
   bumps = 0;
@@ -655,12 +655,12 @@ await group("rule 15", async () => {
     { index: 4294967296, call: "bump" }, // an index above the largest
     { index: 2.5, call: "bump" },
     { index: 2 }, // neither a call nor a reply
-    { index: 2, call: 7 }, // a name that is not text
+    { index: 2, call: 7 }, // a name that is not a string
     { index: 2, call: "" }, // a name that is empty
     { index: 2, reply: "1" }, // a reply that is not a number
     { index: 2, reply: 0 }, // a reply below 1
     { index: 2, reply: 1, error: "failed" }, // an error that is not an object
-    { index: 2, reply: 1, error: { code: "failed", message: 7 } }, // a message that is not text
+    { index: 2, reply: 1, error: { code: "failed", message: 7 } }, // a message that is not a string
   ];
   bumps = 0;
   const codes: string[] = [];
@@ -674,7 +674,7 @@ await group("rule 15", async () => {
     codes.length === 13 && codes.every((code) => code === "failed") && bumps === 0,
   );
 
-  // Entries that are early, each of a kind that ends the connection when it is the next one. Entry 2 is the next one.
+  // Early entries, each of a kind that ends the connection when it is the next one. Entry 2 is the next one.
   bumps = 0;
   const early = await entered([50000]);
   await carry([{ ...right, queue: [{ index: 3, call: 7 }, { index: 4, reply: "x" }, { index: 5 }] }], early.s);
@@ -686,7 +686,7 @@ await group("rule 15", async () => {
   );
 });
 
-// ── what each side owes the other ─────────────────────────────────────────────
+// ── obligations of each side ──────────────────────────────────────────────────
 await group("rule 16", async () => {
   const wait = (ms: number) => new Promise((done) => setTimeout(done, ms, ms));
   const { v, s, host } = await entered([50000], { actions: { wait } });
@@ -739,7 +739,7 @@ await group("rule 17", async () => {
   const [broke, refused] = [watch(moody.host.call("bump")), watch(moody.host.call("echo"))];
   await tick();
   const [calls] = out(moody.v);
-  /** Hands a frame in as an ether does, and gives the message of what came up from the portal. */
+  /** Passes a frame in as an ether does, and returns the message of the error that propagated out of the portal. */
   const handed = (frame: unknown): string => {
     try {
       moody.s.portal.receive({ data: JSON.stringify(frame), link: 1 });
@@ -748,7 +748,7 @@ await group("rule 17", async () => {
       return thrown instanceof Error ? thrown.message : String(thrown);
     }
   };
-  const up = [handed(calls), handed(calls)]; // the second time the first call is a repeat, and the second one is next
+  const up = [handed(calls), handed(calls)]; // the second time, the first call is a duplicate, and the second one is next
   await tick();
   await carry(out(moody.s), moody.v);
   check(
@@ -764,7 +764,7 @@ await group("rule 18", async () => {
   await tick();
   const [call] = out(v);
   await sendAgain(v);
-  await carry([{ from: "sensor", to: VISITOR, sync: 1, queue: [] }], v); // a frame that confirms nothing new
+  await carry([{ from: "sensor", to: VISITOR, sync: 1, queue: [] }], v); // a frame that acknowledges nothing new
   check(
     "rule 18: a side sends its entries that are not confirmed again: in a frame that the ether has sent again, and when a frame arrives meanwhile",
     same(out(v), [call, call]),
@@ -789,7 +789,7 @@ await group("rule 18", async () => {
   );
 });
 
-// ── who sent a frame ──────────────────────────────────────────────────────────
+// ── sender identity ───────────────────────────────────────────────────────────
 await group("rule 19", async () => {
   bumps = 0;
   const v = visitor();
@@ -801,7 +801,7 @@ await group("rule 19", async () => {
   await opening;
   await carry(out(v), s, { who: "alice" });
   await carry([right], s, { who: "eve" });
-  await carry([right], s); // nobody is vouched for
+  await carry([right], s); // the ether identifies nobody
   await carry([{ from: VISITOR, to: "sensor", error: { code: "gone", message: "left" } }], s, { who: "eve" });
   check(
     "rule 19: a frame of the connection that comes from anybody else is dropped, the ended frame too, and nothing answers",
@@ -813,7 +813,7 @@ await group("rule 19", async () => {
 
 // ── links ─────────────────────────────────────────────────────────────────────
 await group("links", async () => {
-  /** A portal whose ether notes the link of each frame that leaves. */
+  /** A portal whose ether records the link of each frame that leaves. */
   const linked = (extend: Extension) => {
     const links: unknown[] = [];
     const etherSend = ({ data, link }: { data: string; link: unknown }): void => {
