@@ -1,40 +1,42 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// An env: its properties and their values in one place. A property is a value (a number, a text, a boolean, `any`:
+// An env: its properties and their values in one place. A property is a value (a number, a string, a boolean, `any`:
 // whatever a payload can carry, as one value, or an array: a list of values of one shape), a function, or an object
-// with properties of its own. The env keeps the value of every value that has no `get`, and answers the type's five
-// actions from its properties. A property is reached by its path, the list of names from the env down to it:
+// with its own properties. The env stores the value of every value that has no `get`, and handles the type's five
+// actions with its properties. A property is reached by its path, the list of names from the env down to it:
 // `["limits", "high"]`, and `[]` for the env itself. A path does not go into a value of the type `any`, nor into an
-// array.
+// array. A value may also have a custom type: the schema reports the custom type name, and the env treats the value
+// as it treats a value of the type `any`.
 //
-//   schema                            what the env holds, as one node. A payload is not read
-//   get     ["limits", "high"]        the value there. For an object, the values of its properties by name, and so on
-//                                     down. A function has no value
-//   set     [["limits", "high"], 28]  sets one value, and gives nothing
-//   call    [["nudge"], 2]            runs a function with a payload, or with none, and gives what it gives
+//   schema                            what the env holds, as one node. Any payload is ignored
+//   get     ["limits", "high"]        the value there. For an object, a map of its properties' values by name,
+//                                     recursively. A function has no value
+//   set     [["limits", "high"], 28]  sets one value, and returns nothing
+//   call    [["nudge"], 2]            calls a function with a payload, or with none, and returns its result
 //   observe [["limits"]]              from then on, calls the caller's `changed` with the path of each change there,
-//                                     above it or under it, and gives nothing. [["limits"], true] stops it
+//                                     above it or under it, and returns nothing. [["limits"], true] stops it
 //
-// It speaks the type as the C library of the same type does: the same payloads, schema and codes. It has besides what
-// that one has not: `observe`, the types `any` and `array`, and numbers that are not whole or are outside 32 bits.
-// Each action gives a promise. A refusal of the env's own is a `PortalError`: `unknown` when nothing is at the path or
-// the payload is of another form, `denied` when what is there cannot be done this way, `failed` when a value or a
-// payload is not taken. What the program's own `get`, `set` and `call` throw comes as it was thrown.
+// It implements the type the same way as the C env library: the same payloads, schema and codes. It also adds what
+// the C env library lacks: `observe`, the types `any` and `array`, custom types, and numbers that are not integers or
+// do not fit in 32 bits.
+// Each action returns a promise. An error from the env itself is a `PortalError`: `unknown` when nothing is at the
+// path or the payload has the wrong form, `denied` when the action is not possible on what is there, `failed` when a
+// value or a payload is rejected. An error thrown by the application's `get`, `set` or `call` arrives unchanged.
 
 import { PortalError, type OpenOptions, type Portal } from "@ceil-portals/core";
 
 // ───────────────────────────────── types ─────────────────────────────────────
 
-/** The TypeScript type of each type of value. A value of the type `any` has the type that its maker is given, and an
- * array is a list of what its `of` takes. */
+/** The TypeScript type of each type of value. A value of the type `any` has the type that its factory is given, and an
+ * array is a list of what its `of` accepts. */
 type Types = { number: number; string: string; boolean: boolean; any: unknown; array: unknown[] };
 
-/** A value property, as its maker gives it. `Kept`: the env keeps its value, as it has no `get`. `Value`: the
- * TypeScript type of its value. */
+/** A value property, as its factory returns it. `Kept` is true if the env stores its value, that is, if it has no
+ * `get`. `Value` is the TypeScript type of its value. */
 export type ValueProperty<Type extends keyof Types = keyof Types, Kept extends boolean = boolean, Value = Types[Type]> = {
   readonly type: Type;
-  /** Its first value. */
+  /** Its initial value. */
   readonly value: Value;
   readonly unit?: string;
   readonly description?: string;
@@ -42,13 +44,16 @@ export type ValueProperty<Type extends keyof Types = keyof Types, Kept extends b
   readonly writable: boolean;
   /** With `array`: what one element is, one value or values by name. */
   readonly of?: ValueProperty | ObjectProperty<Values>;
-  /** Gives its value each time it is read. */
+  /** With a custom type: its name, which the schema reports as the type. Such a value has the type `any` here, and the
+   * env treats it as such. */
+  readonly custom?: string;
+  /** Returns its value each time it is read. */
   readonly get: Kept extends true ? undefined : () => Value | Promise<Value>;
-  /** Takes a value that the other side sets, before the env keeps it. What it throws refuses the value. */
+  /** Receives a value that the other side sets, before the env stores it. Throwing rejects the value. */
   set?(value: Value): void | Promise<void>;
 };
 
-/** An object property: properties of its own, by name. */
+/** An object property: its own properties, by name. */
 export type ObjectProperty<Inner extends Properties = Properties> = { readonly type: "object"; readonly description?: string; readonly properties: Inner };
 
 /** Values by name. */
@@ -57,14 +62,14 @@ export type Values = { readonly [name: string]: ValueProperty };
 /** What a function takes: one value, or several values by name. */
 export type Input = ValueProperty | Values;
 
-/** A function property: `call` takes `Taken` and gives `Given`. The values that it takes by name are kept as an object
- * property. */
+/** A function property: `call` takes `Taken` and returns `Given`. The values that it takes by name are kept as an
+ * object property. */
 export type FunctionProperty<Taken extends unknown[] = [input?: unknown], Given = unknown> = {
   readonly type: "function";
   readonly description?: string;
   readonly input?: ValueProperty | ObjectProperty<Values>;
   readonly output?: ValueProperty;
-  /** Runs it: with what it takes, when it has an input. */
+  /** Runs the function, with its argument when it has an input. */
   call(...input: Taken): Given;
 };
 
@@ -77,8 +82,9 @@ export type Properties = { readonly [name: string]: Property };
 export type Node = {
   /** Its name among its siblings, in every node of a list of children. */
   key?: string;
-  type: keyof Types | "function" | "object";
-  /** What else is said of it. Left out when nothing is. */
+  /** One of the env's built-in types, or the name of a custom type. */
+  type: keyof Types | "function" | "object" | (string & {});
+  /** Any other information about it. Omitted when there is none. */
   meta?: { description?: string; unit?: string; writable?: true; input?: Node; output?: Node };
   /** With `array`: what one element is, as a node. */
   of?: Node;
@@ -89,70 +95,70 @@ export type Node = {
 /** The names that lead from the env down to a property. `[]` is the env itself. */
 export type Path = readonly string[];
 
-/** Who `observe` tells of a change: the caller that the portals core hands an action, or anything else with its
- * `connection` and `call`. An observer is known by its connection. */
+/** Who `observe` notifies of a change: the caller that the portals core passes to an action, or anything else with a
+ * `connection` and a `call`. An observer is identified by its connection. */
 type Observer = { readonly connection: string; call(action: string, payload: unknown): Promise<unknown> };
 
-/** The type's five actions. Each gives a promise. A refusal of the env's own rejects it with a `PortalError`, and what
- * the program's own functions throw rejects it as it was thrown. */
+/** The type's five actions. Each returns a promise. An error from the env itself rejects it with a `PortalError`, and
+ * an error thrown by the application's own functions rejects it unchanged. */
 export type EnvActions = {
   /** What the env holds, as one node. */
   schema(): Promise<Node>;
-  /** The value at the path. For an object, the values of its properties by name, and so on down. */
+  /** The value at the path. For an object, a map of its properties' values by name, recursively. */
   get(path: Path): Promise<unknown>;
   /** Sets the value at the path. */
   set(payload: readonly [path: Path, value: unknown]): Promise<void>;
-  /** Runs the function at the path, with the payload or with none, and gives what it gives. */
+  /** Calls the function at the path, with the payload or with none, and returns its result. */
   call(payload: readonly [path: Path, payload?: unknown]): Promise<unknown>;
   /** From `[path]` on, calls the caller's `changed` with the path of each change at the path, above it or under it.
    * `[path, true]` stops it. */
   observe(payload: readonly [path: Path, stop?: boolean], caller: Observer): Promise<void>;
 };
 
-/** What the env keeps, as the program reads and assigns it: each value that has no `get`, by name, and each object as a
- * store of its own. An object is not assigned as a whole: its values are. */
+/** What the env stores, as the application reads and assigns it: each value that has no `get`, by name, and each object
+ * as a nested store. An object is not assigned as a whole: its values are. */
 export type Store<P> = {
   [Name in keyof P as P[Name] extends ValueProperty<keyof Types, true> ? Name : never]: P[Name] extends ValueProperty<keyof Types, true, infer Value> ? Value : never;
 } & {
   readonly [Name in keyof P as P[Name] extends ObjectProperty ? Name : never]: P[Name] extends ObjectProperty<infer Inner> ? Store<Inner> : never;
 };
 
-/** An env: what `portal.expose` takes, with an `allow` beside it, its `store`, and `changed`. */
+/** An env: what `portal.expose` takes, with an `allow` next to it, plus its `store` and `changed`. */
 export type Env<P extends Properties = Properties> = {
   readonly id: string;
   readonly description?: string;
-  /** The env's type, as `@describe` names it. */
+  /** The env's type, as `@describe` reports it. */
   readonly type: "env";
   readonly actions: EnvActions;
-  /** What the env keeps, for the program's own code. Reading gives the kept value, and assigning sets it, without
-   * `set`, and tells who observes it. */
+  /** What the env stores, for the application's own code. Reading returns the stored value, and assigning sets it,
+   * without `set`, and notifies the observers. */
   readonly store: Store<P>;
-  /** Tells who observes it that the value at the path changed: a value with a `get`, or a kept array or value of the
-   * type `any` that the program changed in place. Throws a `TypeError` when the path leads to no property. */
+  /** Notifies the observers that the value at the path changed: a value with a `get`, or a stored array or value of the
+   * type `any` that the application changed in place. Throws a `TypeError` when the path leads to no property. */
   changed(path: Path): void;
 };
 
-// ───────────────────────────────── the makers ────────────────────────────────
+// ───────────────────────────────── the factories ─────────────────────────────
 
-/** What every value is made with. */
+/** The options that every value accepts. */
 type Options<T> = {
   unit?: string;
   description?: string;
-  /** The other side may set it. Left out, it may not. */
+  /** The other side may set it. If omitted, it may not. */
   writable?: boolean;
-  /** Runs when the other side sets it, before the env keeps the value. What it throws refuses the value. */
+  /** Runs when the other side sets it, before the env stores the value. Throwing rejects the value. */
   set?: (value: T) => void | Promise<void>;
 };
 
-/** The maker of one type of value. With `get`, the value is asked for each time it is read, and the env keeps none.
- * Without, the env keeps it, from `value` on. */
+/** The factory for one type of value. With `get`, the value is requested each time it is read, and the env stores none.
+ * Without `get`, the env stores it, starting from `value`. */
 export type Maker<Type extends keyof Types> = {
   (options: Options<Types[Type]> & { get: () => Types[Type] | Promise<Types[Type]> }): ValueProperty<Type, false>;
   (options?: Options<Types[Type]> & { value?: Types[Type] }): ValueProperty<Type, true>;
 };
 
-/** The maker of a type of value whose first value is `empty` when it is left out. One function makes both forms, and
- * the types of `Maker` say which each gives. */
+/** The factory for a type of value whose initial value is `empty` when `value` is omitted. One function creates both
+ * forms, and the types of `Maker` declare which form each call returns. */
 const maker = <Type extends keyof Types>(type: Type, empty: Types[Type]): Maker<Type> =>
   ((options: Options<Types[Type]> & { value?: Types[Type]; get?: () => Types[Type] | Promise<Types[Type]> } = {}) => ({
     type,
@@ -164,39 +170,40 @@ const maker = <Type extends keyof Types>(type: Type, empty: Types[Type]): Maker<
     set: options.set,
   })) as Maker<Type>;
 
-/** A number: a JavaScript number that is finite. Its first value is 0 when it is left out. */
+/** A number: a finite JavaScript number. Its initial value is 0 when `value` is omitted. */
 export const createNumber = maker("number", 0);
-/** A text. Its first value is the empty text when it is left out. */
+/** A string. Its initial value is the empty string when `value` is omitted. */
 export const createString = maker("string", "");
-/** A boolean. Its first value is false when it is left out. */
+/** A boolean. Its initial value is false when `value` is omitted. */
 export const createBoolean = maker("boolean", false);
-/** A value of the type `any`: whatever a payload can carry, a record or a list among them. Nothing checks it. `Value`
- * says what the program takes it to be, and is `unknown` when it is left out. Its first value is null when it is left
- * out. */
+/** A value of the type `any`: whatever a payload can carry, including a record or a list. Nothing checks it. `Value` is
+ * the type that the application expects the value to have, and is `unknown` when omitted. Its initial value is null
+ * when `value` is omitted. */
 export const createAny = maker("any", null) as {
   <Value = unknown>(options: NoInfer<Options<Value> & { get: () => Value | Promise<Value> }>): ValueProperty<"any", false, Value>;
   <Value = unknown>(options?: NoInfer<Options<Value> & { value?: Value }>): ValueProperty<"any", true, Value>;
 };
 
-/** An object: properties of its own, by name. What is said of the object itself comes after them. */
+/** An object: its own properties, by name. The description of the object itself goes in the second argument. */
 export const createObject = <Inner extends Properties>(properties: Inner, options: { description?: string } = {}): ObjectProperty<Inner> => ({
   type: "object",
   description: options.description,
   properties,
 });
 
-/** What `call` gets, and what one element of an array is: a value of the input's type, or an object with a value of
- * each input's type by name. */
+/** What `call` receives, and what one element of an array is: a value of the input's type, or an object with a value
+ * of each input's type by name. */
 type Takes<In> = In extends ValueProperty<keyof Types, boolean, infer Value> ? Value : { -readonly [Name in keyof In]: In[Name] extends ValueProperty<keyof Types, boolean, infer Value> ? Value : never };
 
-/** What `call` gives: a value of the output's type, or nothing. Either may come as a promise. */
+/** What `call` returns: a value of the output's type, or nothing. Either may be wrapped in a promise. */
 type Gives<Out> = Out extends ValueProperty<keyof Types, boolean, infer Value> ? Value | Promise<Value> : void | Promise<void>;
 
-/** What is taken as one value, from what the program wrote: a value maker as it is, or values by name as an object
- * property. A maker's result says its type as a text. Values by name are an object of such results. */
+/** One value, from what the application declared: a value factory's result unchanged, or values by name as an object
+ * property. A factory's result has its type as a string. Values by name are an object of such results. */
 const taken = (given: Input): ValueProperty | ObjectProperty<Values> => (typeof given.type === "string" ? (given as ValueProperty) : createObject(given as Values));
 
-/** A function. `input` says what it takes, and `output` what it gives: left out, it takes or gives nothing. */
+/** A function. `input` declares what it takes, and `output` what it returns: if omitted, it takes or returns
+ * nothing. */
 export const createFunction = <In extends Input | undefined = undefined, Out extends ValueProperty | undefined = undefined>(options: {
   description?: string;
   input?: In;
@@ -208,9 +215,9 @@ export const createFunction = <In extends Input | undefined = undefined, Out ext
   return { type: "function", description, input: given === undefined ? undefined : taken(given), output, call };
 };
 
-/** An array: a list of values of one shape. `of` says what one element is, in the two forms of a function's `input`:
- * one value maker, or values by name. Its first value is an empty list of its own when it is left out. One function
- * makes both forms, as `maker` does. */
+/** An array: a list of values of one shape. `of` declares what one element is, in either form of a function's `input`:
+ * one value factory, or values by name. Its initial value is its own empty list when `value` is omitted. One function
+ * creates both forms, as `maker` does. */
 export const createArray = ((options: Options<unknown[]> & { of: Input; value?: unknown[]; get?: () => unknown[] | Promise<unknown[]> }) => ({
   type: "array",
   value: options.value ?? [],
@@ -225,24 +232,50 @@ export const createArray = ((options: Options<unknown[]> & { of: Input; value?: 
   <Of extends Input>(options: { of: Of } & NoInfer<Options<Takes<Of>[]> & { value?: Takes<Of>[] }>): ValueProperty<"array", true, Takes<Of>[]>;
 };
 
+/** The names of the env's built-in types. A custom type uses none of them. */
+const OWN = ["number", "string", "boolean", "any", "array", "function", "object"];
+
+/** A value of a custom type. `type` is its name: the schema reports it as the type, and its meaning is for the two
+ * sides to agree on. The env treats the value as it treats a value of the type `any`: whatever a payload can carry, as
+ * one value, and nothing checks it. `Value` is the type that the application expects the value to have, and is
+ * `unknown` when omitted. Its initial value is null when `value` is omitted. The name of a built-in type, the empty
+ * string, and anything that is not a string are invalid arguments: they throw a `TypeError`. */
+export const createCustom = ((options: Options<unknown> & { type: string; value?: unknown; get?: () => unknown }) => {
+  if (typeof options?.type !== "string" || options.type === "" || OWN.includes(options.type))
+    throw new TypeError(`${JSON.stringify(options?.type)} is not a valid type name for a custom type: it must be a non-empty string other than a built-in type`);
+  return {
+    type: "any",
+    custom: options.type,
+    value: options.value ?? null,
+    unit: options.unit,
+    description: options.description,
+    writable: options.writable ?? false,
+    get: options.get,
+    set: options.set,
+  };
+}) as {
+  <Value = unknown>(options: NoInfer<{ type: string } & Options<Value> & { get: () => Value | Promise<Value> }>): ValueProperty<"any", false, Value>;
+  <Value = unknown>(options: NoInfer<{ type: string } & Options<Value> & { value?: Value }>): ValueProperty<"any", true, Value>;
+};
+
 // ───────────────────────────────── the env ───────────────────────────────────
 
-/** A value of the property's type: a number that is finite, a text, true or false, or a list whose every element is
- * what the array's `of` takes. Anything is of the type `any`. */
+/** A value of the property's type: a finite number, a string, true or false, or a list in which every element matches
+ * the array's `of`. Anything is of the type `any`. */
 const fits = ({ type, of }: ValueProperty, value: unknown): boolean =>
   type === "any" ||
   (of ? Array.isArray(value) && value.every((element) => takes(of, element)) : typeof value === type && (typeof value !== "number" || Number.isFinite(value)));
 
-/** One path is the other, or above it or under it: the names that both have are the same. */
+/** One path is the same as the other, above it or under it: the names that both have are equal. */
 const along = (one: Path, other: Path): boolean => one.every((name, at) => at >= other.length || name === other[at]);
 
-/** The other side may set a property when it says `writable`, and there is a place for the value: its `set`, or what
- * the env keeps of a value that has no `get`. */
+/** The other side may set a property when it has `writable`, and there is somewhere to put the value: its `set`, or
+ * what the env stores for a value that has no `get`. */
 const settable = (property: Property): property is ValueProperty =>
   property.type !== "object" && property.type !== "function" && property.writable && (property.set !== undefined || property.get === undefined);
 
-/** A payload is what a function takes: one value of its input's type, or an object with each of the input's names once
- * and nothing else, each with a value of its type. */
+/** A payload matches what a function takes: one value of its input's type, or an object with each of the input's names
+ * exactly once and nothing else, each with a value of its type. */
 const takes = (input: ValueProperty | ObjectProperty<Values>, payload: unknown): boolean => {
   if (input.type !== "object") return fits(input, payload);
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return false;
@@ -253,9 +286,9 @@ const takes = (input: ValueProperty | ObjectProperty<Values>, payload: unknown):
   );
 };
 
-/** What the env keeps of these properties, as the program reads and assigns it: each value that has no `get`, from its
- * first value on, by name, and each object as a store of its own. Assigning keeps the value, and hands its path to
- * `tell`. `at` is the path of these properties. */
+/** What the env stores for these properties, as the application reads and assigns it: each value that has no `get`,
+ * starting from its initial value, by name, and each object as a nested store. Assigning stores the value, and passes
+ * its path to `tell`. `at` is the path of these properties. */
 const storeOf = (properties: Properties, tell: (path: Path) => void, at: Path = []): { [name: string]: unknown } => {
   const store: { [name: string]: unknown } = {};
   for (const [name, property] of Object.entries(properties)) {
@@ -275,8 +308,8 @@ const storeOf = (properties: Properties, tell: (path: Path) => void, at: Path = 
   return store;
 };
 
-/** What `get` gives for a property: what its `get` gives, else what the env keeps of it, `kept`. For an object, the
- * values of its properties by name, and so on down. A function has no value, so it is left out. */
+/** What `get` returns for a property: what its `get` returns, otherwise what the env stores for it, `kept`. For an
+ * object, a map of its properties' values by name, recursively. A function has no value, so it is omitted. */
 const valueOf = async (property: ValueProperty | ObjectProperty, kept: unknown): Promise<unknown> => {
   if (property.type !== "object") return property.get ? property.get() : kept;
   const values: [string, unknown][] = [];
@@ -285,9 +318,9 @@ const valueOf = async (property: ValueProperty | ObjectProperty, kept: unknown):
   return Object.fromEntries(values);
 };
 
-/** A node of the schema: `key` in a list of children, `type`, `meta` when something is said of it, `of` with an array,
- * and `children` with an object. A node under `input`, `output` or `of` describes a value that travels, and never says
- * `writable`. */
+/** A node of the schema: `key` in a list of children, `type`, `meta` when there is information about it, `of` with an
+ * array, and `children` with an object. A node under `input`, `output` or `of` describes a value that is sent, and
+ * never has `writable`. */
 const node = (property: Property, key: string | undefined, travels: boolean): Node => {
   const meta: NonNullable<Node["meta"]> = {};
   if (property.description !== undefined) meta.description = property.description;
@@ -297,7 +330,9 @@ const node = (property: Property, key: string | undefined, travels: boolean): No
   }
   if (property.type === "function" && property.input) meta.input = node(property.input, undefined, true);
   if (property.type === "function" && property.output) meta.output = node(property.output, undefined, true);
-  const said: Node = key === undefined ? { type: property.type } : { key, type: property.type };
+  // A value of a custom type reports the custom type name.
+  const type = property.type !== "object" && property.type !== "function" && property.custom !== undefined ? property.custom : property.type;
+  const said: Node = key === undefined ? { type } : { key, type };
   if (Object.keys(meta).length > 0) said.meta = meta;
   if (property.type === "array" && property.of) said.of = node(property.of, undefined, true);
   if (property.type === "object") said.children = Object.entries(property.properties).map(([name, child]) => node(child, name, travels));
@@ -308,13 +343,13 @@ const node = (property: Property, key: string | undefined, travels: boolean): No
 export const createEnv = <P extends Properties>(options: { id: string; description?: string; properties: P }): Env<P> => {
   const { id, description, properties } = options;
   const root = createObject(properties);
-  // Who is told of a change: each observer by its connection, with its caller and the paths that it observes, each
-  // under its JSON.
+  // Who is notified of a change: each observer by its connection, with its caller and the paths that it observes, each
+  // keyed by its JSON.
   const observers = new Map<string, { caller: Observer; paths: Map<string, Path> }>();
 
   // A change at the path: each observer of the path, of a path above it or of one under it is called once, with
   // `changed` and the path, and nothing waits for it. An observer that is gone, or that has no `changed`, is
-  // forgotten. Any other answer is not looked at.
+  // removed. Any other response is ignored.
   const tell = (path: Path): void => {
     for (const [connection, { caller, paths }] of observers)
       if ([...paths.values()].some((observed) => along(observed, path)))
@@ -324,9 +359,9 @@ export const createEnv = <P extends Properties>(options: { id: string; descripti
   };
   const store = storeOf(properties, tell);
 
-  // The property that a path leads to, and where the env keeps it: `holder[name]`. The env itself is kept under the
-  // name "" of a holder of its own. Undefined when the path is not a list of texts, or leads nowhere: a name is looked
-  // for only among the properties of the object before it.
+  // The property that a path leads to, and where the env stores it: `holder[name]`. The env itself is stored under the
+  // name "" of its own holder. Undefined when the path is not a list of strings, or leads nowhere: a name is looked up
+  // only among the properties of the object before it.
   const find = (path: unknown) => {
     if (!Array.isArray(path)) return undefined;
     let property: Property = root;
@@ -351,9 +386,9 @@ export const createEnv = <P extends Properties>(options: { id: string; descripti
       return valueOf(found.property, found.holder[found.name]);
     },
 
-    // A value that is set goes to `set` first, which may refuse it, then into what the env keeps of a value that has
-    // no `get`. What the env keeps is assigned through `store`, which tells who observes it, and a value with a `get`
-    // is told of here.
+    // A value that is set goes to `set` first, which may reject it, then into what the env stores for a value that has
+    // no `get`. A stored value is assigned through `store`, which notifies the observers, and for a value with a `get`
+    // the observers are notified here.
     set: async (payload: unknown) => {
       const [path, value] = Array.isArray(payload) && payload.length === 2 ? payload : [];
       const found = find(path);
@@ -366,16 +401,16 @@ export const createEnv = <P extends Properties>(options: { id: string; descripti
       else tell(path);
     },
 
-    // A function with an input is run only with a payload that is what it takes. One whose input is `any` alone takes
-    // no payload too, and is then run with nothing. One with no input is run with nothing, and a payload that came is
-    // not looked at. With no output, what it gives is not looked at either.
+    // A function with an input is run only with a payload that matches it. One whose input is `any` alone also accepts
+    // no payload, and is then run with no argument. One with no input is run with no argument, and any payload that
+    // was sent is ignored. With no output, its return value is ignored too.
     call: async (payload: unknown) => {
       const found = Array.isArray(payload) && (payload.length === 1 || payload.length === 2) ? find(payload[0]) : undefined;
       if (!found) throw new PortalError("unknown");
       const { property } = found;
-      if (property.type !== "function") throw new PortalError("denied"); // only a function is called
+      if (property.type !== "function") throw new PortalError("denied"); // only a function can be called
       const given: unknown[] = payload as unknown[];
-      if (property.input && !takes(property.input, given[1])) throw new PortalError("failed", "the payload is not what it takes");
+      if (property.input && !takes(property.input, given[1])) throw new PortalError("failed", "the payload does not match the expected type");
       const gives = await (property.input && given.length === 2 ? property.call(given[1]) : property.call());
       return property.output ? gives : undefined;
     },
@@ -402,7 +437,7 @@ export const createEnv = <P extends Properties>(options: { id: string; descripti
     actions,
     store: store as Store<P>,
     changed: (path) => {
-      if (!find(path)) throw new TypeError(`${JSON.stringify(path)} leads to no property`);
+      if (!find(path)) throw new TypeError(`${JSON.stringify(path)} does not lead to a property`);
       tell(path);
     },
   };
@@ -410,10 +445,10 @@ export const createEnv = <P extends Properties>(options: { id: string; descripti
 
 // ───────────────────────────────── the other side ────────────────────────────
 
-/** What the env holds, as a shape that a program writes by hand: a property as its maker gives it is a value of its
- * type, an object of what its properties hold, or its function. A value of the type `any` stays as its maker gives it,
- * since what it holds may be an object or a list: it is one value all the same. An array is its list, which a place
- * takes as one value. A shape written by hand is one already. */
+/** What the env holds, as a shape that could be written by hand: a property as its factory returns it becomes a value
+ * of its type, an object of what its properties hold, or its function. A value of the type `any` stays as its factory
+ * returns it, since what it holds may be an object or a list: it is still one value. An array becomes its list, which
+ * a place treats as one value. A shape written by hand is already in this form. */
 type Held<X> = X extends ValueProperty<"any"> ? X
   : X extends ValueProperty<keyof Types, boolean, infer Value> ? Value
   : X extends ObjectProperty<infer Inner> ? Held<Inner>
@@ -422,27 +457,27 @@ type Held<X> = X extends ValueProperty<"any"> ? X
   : X extends Properties ? { [Name in keyof X]: Held<X[Name]> }
   : X;
 
-/** What `get` gives for an object: the values of its properties by name, and so on down, with a value of the type `any`
- * and a list as they are. A function has no value. */
+/** What `get` returns for an object: a map of its properties' values by name, recursively, with a value of the type
+ * `any` and a list unchanged. A function has no value. */
 type Got<S> = {
   [Name in keyof S as S[Name] extends (...input: never[]) => unknown ? never : Name]: S[Name] extends ValueProperty<"any", boolean, infer Value>
     ? Value
     : S[Name] extends readonly unknown[] ? S[Name] : S[Name] extends object ? Got<S[Name]> : S[Name];
 };
 
-/** What a place that holds a value or an object has: `get`, and `observe`, which hands `fn` what `get` gives after each
- * change there, and gives the function that ends it. */
+/** What a place that holds a value or an object has: `get`, and `observe`, which calls `fn` with what `get` returns
+ * after each change there, and returns the function that stops it. */
 type Watched<Value> = { get(): Promise<Value>; observe(fn: (value: Value) => void): Promise<() => Promise<void>> };
 
 /** What a place that holds one value has: `get`, `observe`, and `set`. */
 type Valued<Value> = Watched<Value> & { set(value: Value): Promise<void> };
 
-/** A place of an env that says nothing of what it holds: every name is a place, and everything is `unknown`. */
+/** A place of an env whose contents are not declared: every name is a place, and everything is `unknown`. */
 type Open = Valued<unknown> & { schema(): Promise<Node>; call(payload?: unknown): Promise<unknown> } & { readonly [name: string]: Open };
 
 /** A place under `proxy`, for what the env holds there: a value has `get`, `set` and `observe`, an object `get`,
- * `observe` and its names, a function `call`, and each `schema`. A value of the type `any` is a value, whatever it
- * holds, and so is a list. A name that is also one of these is both. `then` is no name of a place. */
+ * `observe` and its names, a function `call`, and each has `schema`. A value of the type `any` is a value, whatever it
+ * holds, and so is a list. A name that is also one of these is both. `then` is never the name of a place. */
 export type Place<S> = unknown extends S ? Open : { schema(): Promise<Node> } & ([S] extends [(...input: infer In) => infer Out]
   ? { call(...input: In): Promise<Awaited<Out>> }
   : [S] extends [ValueProperty<"any", boolean, infer Value>]
@@ -453,39 +488,42 @@ export type Place<S> = unknown extends S ? Open : { schema(): Promise<Node> } & 
         ? Watched<Got<S>> & { readonly [Name in Exclude<keyof S, "then">]: Place<S[Name]> }
         : Valued<S>);
 
-/** The other side of an env of this type: the type's actions at a path, and `proxy`. `P` says what the env holds: the
- * makers' object of its properties, or a shape written by hand. Left out, any name is taken and everything is `unknown`. */
+/** The other side of an env of this type: the type's actions at a path, and `proxy`. `P` declares what the env holds:
+ * the object of its properties, or a shape written by hand. If omitted, any name is accepted and everything is
+ * `unknown`. */
 export type Remote<P = unknown> = {
-  /** The node at the path, found by `key`: the whole node when the path is left out. */
+  /** The node at the path, found by `key`: the whole node when the path is omitted. */
   schema(path?: Path): Promise<Node>;
-  /** The value at the path: everything when the path is left out. */
+  /** The value at the path: everything when the path is omitted. */
   get(path?: Path): Promise<unknown>;
   /** Sets the value at the path. */
   set(path: Path, value: unknown): Promise<void>;
-  /** Runs the function at the path, with the payload or with none. */
+  /** Calls the function at the path, with the payload or with none. */
   call(path: Path, payload?: unknown): Promise<unknown>;
-  /** Hands `fn` what `get` gives at the path after each change there, above it or under it, and gives the function
-   * that ends it. On a remote that no notice reaches, one that `envFromActions` made alone, it rejects with `unknown`. */
+  /** Calls `fn` with what `get` returns at the path after each change there, above it or under it, and returns the
+   * function that stops it. On a remote that receives no notifications, one that `envFromActions` created directly, it
+   * rejects with `unknown`. */
   observe(path: Path, fn: (value: unknown) => void): Promise<() => Promise<void>>;
-  /** The env's names, each a step. The last name is what is done, at the place before it. */
+  /** The env's names, one step per name. The last name is the action, performed at the place before it. */
   readonly proxy: Place<Held<P>>;
 };
 
-/** The other side of an env of this type, from what `open` gives, or anything else with `call`. What the env refuses
- * arrives as it is. `hear`, when it is given, is handed the function that takes each notice of the env, the path that
- * changed: `openEnv` gives it. Without it no notice comes, and `observe` rejects. */
+/** The other side of an env of this type, from what `open` resolves to, or anything else with `call`. Errors from the
+ * env arrive unchanged. `hear`, when given, is called with the function that receives each notification from the env,
+ * the path that changed: `openEnv` provides it. Without it no notification arrives, and `observe` rejects. */
 export const envFromActions = <P = unknown>(
   env: { call(action: string, payload?: unknown): Promise<unknown> },
   hear?: (notice: (path: Path) => void) => void,
 ): Remote<P> => {
-  // What is observed, by place under the JSON of its path: the functions that are told there, the env's answer to
-  // `observe` that they wait for, whether a read is owed, and whether one runs.
+  // What is observed, by place, keyed by the JSON of its path: the functions that are notified there, the env's reply
+  // to `observe` that they wait for, whether a read is pending, and whether one is running.
   type Watch = { path: Path; told: Set<(value: unknown) => void>; started: Promise<unknown>; owed: boolean; reading: boolean };
   const watches = new Map<string, Watch>();
 
-  // A notice owes one read to each place that it touches. A place is read once at a time, and the notices that come
-  // while it is read, or together in one turn, owe one read more after it. What a read gives is handed to the
-  // functions that were told there when it began and have not stopped since. A read that fails hands nothing.
+  // A notification makes one read pending at each place that it touches. A place is read once at a time, and the
+  // notifications that arrive while it is read, or together in the same tick, make one more read pending after it.
+  // What a read returns is passed to the functions that were observing the place when the read began and have not
+  // stopped since. A read that fails passes nothing.
   hear?.((changed) => {
     for (const watch of watches.values()) {
       if (!along(watch.path, changed)) continue;
@@ -520,11 +558,11 @@ export const envFromActions = <P = unknown>(
     set: (path, value) => env.call("set", [path, value]),
     call: (path, payload) => env.call("call", payload === undefined ? [path] : [path, payload]),
 
-    // Each `observe` is one of its own, even with a `fn` that observes the place already. The first at a place starts
-    // the observation, and the last one to stop ends it. What `fn` throws is the program's own: it is thrown again on
-    // its own, and the read goes on to the next function.
+    // Each `observe` is separate, even with a `fn` that already observes the place. The first at a place starts the
+    // observation, and the last one to stop ends it. An error thrown by `fn` belongs to the application: it is rethrown
+    // separately, and the read continues with the next function.
     observe: async (path, fn) => {
-      if (!hear) throw new PortalError("unknown", "this remote is not told of changes: enter the env with openEnv");
+      if (!hear) throw new PortalError("unknown", "this remote is not notified of changes: enter the env with openEnv");
       const key = JSON.stringify(path);
       const watch: Watch = watches.get(key) ?? { path, told: new Set(), started: env.call("observe", [path]), owed: false, reading: false };
       watches.set(key, watch);
@@ -544,8 +582,8 @@ export const envFromActions = <P = unknown>(
         if (watches.get(key) === watch) watches.delete(key);
         throw thrown;
       }
-      // Ends this `observe`: from the call on, its function is handed nothing more. The promise settles once the env has
-      // answered the stop, when one is sent, and it never rejects.
+      // Ends this `observe`: from this call on, its function receives nothing more. The promise settles once the env
+      // has replied to the stop, when one is sent, and it never rejects.
       return async () => {
         if (!watch.told.delete(told) || watch.told.size > 0 || watches.get(key) !== watch) return;
         watches.delete(key);
@@ -554,9 +592,10 @@ export const envFromActions = <P = unknown>(
     },
   };
 
-  // A place is a path. Each name read is the place one step down, kept on the place, and a call runs the first level's
-  // function of the last name, at the place before it. Any other call throws at once, so a place turned into text or
-  // JSON fails there and leaves no promise behind. `then` and symbols answer nothing, so a place is no promise.
+  // A place is a path. Each name read is the place one step down, cached on the place, and a call runs the function of
+  // `first` named by the last name, at the place before it. Any other call throws immediately, so converting a place to
+  // a string or to JSON fails there and leaves no promise behind. `then` and symbols return `undefined`, so a place is
+  // not a thenable.
   const place = (path: Path): unknown => {
     const children: { [name: string]: unknown } = Object.create(null);
     return new Proxy(() => {}, {
@@ -564,7 +603,7 @@ export const envFromActions = <P = unknown>(
       apply: (_, __, given: unknown[]) => {
         const last = path.at(-1);
         if (last !== undefined && Object.hasOwn(first, last)) return first[last](path.slice(0, -1), ...given);
-        throw new PortalError("unknown", `${JSON.stringify(path)} does not end in one of ${Object.keys(first).join(", ")}`);
+        throw new PortalError("unknown", `${JSON.stringify(path)} must end with one of ${Object.keys(first).join(", ")}`);
       },
     });
   };
@@ -572,13 +611,13 @@ export const envFromActions = <P = unknown>(
   return { ...first, proxy: place([]) } as Remote<P>;
 };
 
-/** Enters an env with `portal.open`, and brings `changed` beside the program's own actions, for the env to call with
- * each notice. `entering` is what `open` takes: an id, or its options. Gives the other side, as `envFromActions` gives
- * it, with `close`, which leaves. Options whose actions name `changed` are a wrong argument: it rejects with a
- * `TypeError`. */
+/** Enters an env with `portal.open`, and brings `changed` along with the application's own actions, for the env to call
+ * with each notification. `entering` is what `open` takes: an id, or its options. Returns the other side, as
+ * `envFromActions` returns it, plus `close`, which leaves. Options whose actions include `changed` are an invalid
+ * argument: it rejects with a `TypeError`. */
 export const openEnv = async <P = unknown>(portal: Pick<Portal, "open">, entering: string | OpenOptions): Promise<Remote<P> & { close(): void }> => {
   const options: OpenOptions = typeof entering === "string" ? { id: entering } : entering;
-  if (options.actions !== undefined && Object.hasOwn(options.actions, "changed")) throw new TypeError('"changed" is the action that openEnv brings');
+  if (options.actions !== undefined && Object.hasOwn(options.actions, "changed")) throw new TypeError('actions must not include "changed": openEnv provides it');
   let notice: ((path: Path) => void) | undefined;
   const side = await portal.open({ ...options, actions: { ...options.actions, changed: (path: Path) => notice?.(path) } });
   return { ...envFromActions<P>(side, (heard) => void (notice = heard)), close: side.close };

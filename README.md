@@ -1,27 +1,27 @@
 # Portals in TypeScript
 
-Portals lets one program call the named actions of another. A program exposes actions under a name. Another program enters the name as a visitor and calls them, and the host can call the visitor back. What joins the two is an ether, which carries frames over a medium: one process, HTTP, or a medium of your own.
+Portals lets one compute environment reach another: a browser page, a server, a phone app, a microcontroller. One side exposes actions under a name, and the other enters that name and calls them. The side that enters is the visitor, and the side that exposes is the host, which can call the visitor back. An ether connects the two: it carries frames over a medium, which can be one process, HTTP, or your own medium.
 
 This repository holds the TypeScript library, in four packages:
 
-| Package | What it is |
+| Package | Description |
 | --- | --- |
-| [`@ceil-portals/core`](core/README.md) | The core: it exposes actions under names, enters the names of others and carries the calls. No dependencies |
-| [`@ceil-portals/ether`](ether/README.md) | Ethers for the core: one that joins portals in one process, and two for a medium of requests and answers |
-| [`@ceil-portals/http`](http/README.md) | The core over HTTP: one side asks with `fetch`, the other answers requests |
-| [`@ceil-portals/env`](env/README.md) | An env that holds its properties by name: values that are read and set, functions that are called |
+| [`@ceil-portals/core`](core/README.md) | The core. It exposes actions under names, enters names that others expose, and carries the calls. It has no dependencies |
+| [`@ceil-portals/ether`](ether/README.md) | Ethers for the core: a local ether that connects portals in one process, and a client ether and a server ether for a request-response medium |
+| [`@ceil-portals/http`](http/README.md) | The core over HTTP. The client side sends requests with `fetch`, and the server side responds to them |
+| [`@ceil-portals/env`](env/README.md) | An env, which holds properties by name: values that you read and set, and functions that you call |
 
-They comply with CEIL Portals, version 1, as [the portals paradigm](https://github.com/ceil-portals/portals-paradigm) states it. The portals libraries in [C](https://github.com/ceil-portals/portals-c), [Rust](https://github.com/ceil-portals/portals-rust) and [Swift](https://github.com/ceil-portals/portals-swift) do too, so a program on one of them can call a program on another when both use the same packager and the same ether.
+They comply with CEIL Portals, version 1, as defined by [the portals paradigm](https://github.com/ceil-portals/portals-paradigm). The portals libraries in [C](https://github.com/ceil-portals/portals-c), [Rust](https://github.com/ceil-portals/portals-rust) and [Swift](https://github.com/ceil-portals/portals-swift) comply too, so a program that uses one of them can call a program that uses another, as long as both use the same packager (the code that packs and unpacks frames) and the same ether.
 
-## Taking it
+## Installation
 
-The packages are on npm. The example below needs two of them:
+The packages are published on npm. The example below needs two of them:
 
 ```sh
 npm install @ceil-portals/core @ceil-portals/ether
 ```
 
-Built, each package is JavaScript with its types. The packages are ES modules. TypeScript finds their types when the project's `moduleResolution` is `node16`, `nodenext` or `bundler`. A project that says `module: commonjs` and names no `moduleResolution` does not find them. Add `@ceil-portals/http` for a portal over HTTP, and `@ceil-portals/env` for an env with properties.
+Each package ships compiled JavaScript with type declarations, as ES modules. TypeScript resolves the types when your project's `moduleResolution` is `node16`, `nodenext` or `bundler`. A project that sets `module: commonjs` without setting `moduleResolution` does not find them. Add `@ceil-portals/http` for a portal over HTTP, and `@ceil-portals/env` for an env with properties.
 
 ## An example
 
@@ -29,7 +29,7 @@ Built, each package is JavaScript with its types. The packages are ES modules. T
 import { createPortal } from "@ceil-portals/core";
 import { createLocalEther } from "@ceil-portals/ether";
 
-// Two ends of one medium. Over a real medium, each program has an ether of its own.
+// Two ends of one medium. Over a real medium, each program has its own ether.
 const ether = createLocalEther();
 
 // One program exposes actions under a name.
@@ -43,7 +43,7 @@ home.expose({
   allow: () => true,
 });
 
-// Another enters it, and calls its actions.
+// Another program enters the name and calls its actions.
 const portal = createPortal({ ether: ether.peer({ who: "alice" }) });
 const sensor = await portal.open("sensor");
 const { celsius } = await sensor.call("read");
@@ -59,11 +59,11 @@ the sensor reads 21 degrees
 attic, as alice asked
 ```
 
-Each package's README says the rest: [the core](core/README.md) first.
+Each package's README covers the rest. Start with [the core](core/README.md).
 
 ## Working in this repository
 
-The files are TypeScript that Node 22.18 or later runs as they are. `pnpm install` links the four packages to each other by name. Inside the repository a package that names another of the four gets its source, not its built `dist`: `--conditions=source` tells Node so, and `pnpm check` says it by itself. `pnpm check` needs [the paradigm's repository](https://github.com/ceil-portals/portals-paradigm) beside this one, or named with `PARADIGM`, as said below.
+The files are TypeScript that Node 22.18 or later runs without a build step. `pnpm install` links the four packages to each other by name. Inside the repository, a package that imports another of the four gets its source, not its built `dist`. The `--conditions=source` flag tells Node to do this, and `pnpm check` sets it automatically. `pnpm check` needs [the paradigm's repository](https://github.com/ceil-portals/portals-paradigm) next to this one, or in the folder that `PARADIGM` points to, as described below.
 
 ```sh
 pnpm install
@@ -71,11 +71,11 @@ pnpm check
 pnpm build
 ```
 
-`pnpm check` runs the compiler over every file, then every file of checks and every example. A file of checks is a program: it prints its checks and ends with `PASS, n checks` or `FAIL, k of n checks`. `node check.mjs core env` runs the checks of the packages named, and `node --conditions=source tests/rules.ts`, from a package's folder, runs one file.
+`pnpm check` runs the TypeScript compiler over every file, then runs every test file and every example. Each test file is a program: it prints a line for each check and ends with `PASS, n checks` or `FAIL, k of n checks`. `node check.mjs core env` runs the tests of the named packages, and `node --conditions=source tests/rules.ts`, run from a package's folder, runs one file.
 
-`pnpm build` writes each package's JavaScript and types into its `dist`, which is what a program outside the repository gets.
+`pnpm build` writes each package's JavaScript and type declarations into its `dist` folder, which is what programs outside the repository get.
 
-One file of checks, `core/tests/paradigm.ts`, holds the core to the paradigm's cases. It reads them from the paradigm's repository, `portals-paradigm`, beside this one, or from the folder that `PARADIGM` names:
+One test file, `core/tests/paradigm.ts`, tests the core against the paradigm's test cases. It reads them from the paradigm's repository, `portals-paradigm`, next to this one, or from the folder that `PARADIGM` points to:
 
 ```sh
 PARADIGM=/path/to/portals-paradigm pnpm check
@@ -85,4 +85,4 @@ PARADIGM=/path/to/portals-paradigm pnpm check
 
 MIT, see [LICENSE](LICENSE).
 
-The licence does not give the name CEIL Portals, a trademark of ceil.dev. [The paradigm's `TRADEMARK.md`](https://github.com/ceil-portals/portals-paradigm/blob/main/TRADEMARK.md) says when a program may say it complies with CEIL Portals.
+The licence does not grant the right to use the name CEIL Portals, a trademark of ceil.dev. [The paradigm's `TRADEMARK.md`](https://github.com/ceil-portals/portals-paradigm/blob/main/TRADEMARK.md) explains when a program may state that it complies with CEIL Portals.

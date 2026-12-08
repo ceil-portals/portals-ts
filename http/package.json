@@ -1,7 +1,7 @@
 {
   "name": "@ceil-portals/http",
   "version": "0.1.1",
-  "description": "The portals core over HTTP: one side asks with fetch, the other answers requests.",
+  "description": "The portals core over HTTP: a client side that uses fetch, and a server side that handles requests.",
   "license": "MIT",
   "repository": {
     "type": "git",

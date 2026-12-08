@@ -1,38 +1,41 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// The portals core over HTTP, as the paradigm's part "Over HTTP" has it: a request carries one frame as JSON text to
-// the portal's address, and its response at most one frame back. One side asks, with `fetch`. The other answers,
-// with a function from a request to its response, for any server that speaks `Request` and `Response`.
+// The portals core over HTTP, as the paradigm's section "Over HTTP" defines it: a request carries one frame as JSON
+// text to the portal's address, and its response carries at most one frame back. The client side sends the requests,
+// with `fetch`. The server side responds, with a function from a request to its response, for any server that works
+// with `Request` and `Response`.
 
 import { PortalError, type Ether } from "@ceil-portals/core";
 import { createClientEther, createServerEther, type ServerEther } from "@ceil-portals/ether";
 
 export type HttpClientOptions = {
-  /** The portal's address. `open` may name another one as its `link`. */
+  /** The portal's address. `open` may specify another one as its `link`. */
   url: string | URL;
-  /** Asked at every request to `url`. What it gives is sent as `Authorization: Bearer <it>`; when it gives nothing, the
-   * request has no such header. A request to the address of a `link` carries none, and does not ask. */
+  /** Called at every request to `url`. Its return value is sent as `Authorization: Bearer <it>`; when it returns
+   * nothing, the request has no such header. A request to the address of a `link` carries no token, and does not call
+   * this function. */
   token?: () => string | undefined | Promise<string | undefined>;
-  /** What makes the requests. The global `fetch` when left out. */
+  /** The function that makes the requests. Default: the global `fetch`. */
   fetch?: typeof fetch;
-  /** Every so many milliseconds, every connection asks once, but one that `hold` leaves alone. 1000 when left out. */
+  /** The polling interval, in milliseconds: each connection sends one request per interval, unless `hold` keeps it
+   * idle. Default: 1000. */
   again?: number;
-  /** In milliseconds: for how long the clock leaves alone a connection whose entries are all confirmed while its newest
-   * request waits for its answer. 30000 when left out: longer than the answering side holds a request when its own
-   * `hold` is left out. */
+  /** How long, in milliseconds, the polling timer skips a connection whose entries are all acknowledged while its
+   * newest request waits for a response. Default: 30000, longer than the server side holds a request with its default
+   * `hold`. */
   hold?: number;
 };
 
-/** The asking side: each frame leaves as one `POST`, and the response brings a frame back, or nothing. `401`, `403` and
- * `404` end every connection over that address with `denied`. Any other failure loses the frame, and the clock says
- * again what it carried. */
+/** The client side: each frame is sent as one `POST`, and the response carries a frame back, or nothing. `401`, `403`
+ * and `404` end every connection over that address with `denied`. Any other failure loses the frame, and the polling
+ * timer resends what it carried. */
 export const createHttpClientEther = ({ url, token, fetch: ask = fetch, again, hold = 30000 }: HttpClientOptions): Ether<string> =>
   createClientEther<string>({
     again,
     hold,
     exchange: async ({ data, link }) => {
-      // The token is for the portal at `url`: the address of a link is never handed it.
+      // The token is for the portal at `url`: it is never sent to the address of a link.
       const bearer = link == null ? await token?.() : undefined;
       const answer = await ask(String(link ?? url), {
         method: "POST",
@@ -41,29 +44,30 @@ export const createHttpClientEther = ({ url, token, fetch: ask = fetch, again, h
         headers: { "Content-Type": "application/json", ...(bearer && { Authorization: `Bearer ${bearer}` }) },
         body: data,
       });
-      // A response that brings no frame is let go of, so that its connection is free for the next request.
+      // A response that carries no frame is released, so that its HTTP connection is free for the next request.
       if (!answer.ok) await answer.body?.cancel();
-      if (answer.status === 401 || answer.status === 403 || answer.status === 404) throw new PortalError("denied", `the portal answered ${answer.status}`);
-      if (!answer.ok) throw new Error(`the portal answered ${answer.status}`);
+      if (answer.status === 401 || answer.status === 403 || answer.status === 404) throw new PortalError("denied", `the portal responded with status ${answer.status}`);
+      if (!answer.ok) throw new Error(`the portal responded with status ${answer.status}`);
       return (await answer.text()) || undefined;
     },
   });
 
 export type HttpServerOptions = {
-  /** In milliseconds: for how long a request is held when the portal has nothing to say to it but where it stands.
-   * 25000 when left out. */
+  /** How long, in milliseconds, a request is held open when the portal has nothing to send on it but an
+   * acknowledgement. Default: 25000. */
   hold?: number;
 };
 
 export type HttpServerEther = ServerEther<string> & {
-  /** Answers one request. A `POST` gets `200`, with the frame to answer with as JSON text, or with an empty body; any
-   * other method gets `405`; and the program's own code that throws while the portal takes the frame, such as
-   * `allow`, gets `500`. `who` is who the request vouches for, such as the account that its token names. */
+  /** Responds to one request. A `POST` gets `200`, with the frame to respond with as JSON text, or with an empty body;
+   * any other method gets `405`; and when the application's code, such as `allow`, throws while the portal processes
+   * the frame, the response is `500`. `who` is the sender's identity, as reported by the ether: any value, such as the
+   * account that the request's token identifies, or `undefined` when the ether identifies nobody. */
   handle(payload: { request: Request; who?: unknown }): Promise<Response>;
 };
 
-/** The answering side: the answering ether of `@ceil-portals/ether`, which holds a request for `hold` milliseconds at
- * most, with `handle` for a server that speaks `Request` and `Response`. */
+/** The server side: the server ether of `@ceil-portals/ether`, which holds a request for at most `hold` milliseconds,
+ * with `handle` for a server that works with `Request` and `Response`. */
 export const createHttpServerEther = ({ hold = 25000 }: HttpServerOptions = {}): HttpServerEther => {
   const ether = createServerEther<string>({ hold });
   return {

@@ -1,27 +1,27 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// The env by itself: its five actions called as plain functions, every answer and every refusal, and `store`, the
-// program's own view of what the env keeps. Each table is asked in its order, so a set shows in the gets after it.
+// The env without a portal: its five actions called as plain functions, every result and every error, and `store`,
+// the application's own view of what the env stores. Each table runs in order, so a set shows in the gets after it.
 //
 //   node tests/alone.ts
 
 import { PortalError } from "../../core/src/index.ts";
 import { check, finish, group, tick, watch } from "../../core/tests/support/harness.ts";
-import { createAny, createArray, createBoolean, createEnv, createFunction, createNumber, createObject, createString, type Env, type EnvActions, type Path } from "../src/index.ts";
+import { createAny, createArray, createBoolean, createCustom, createEnv, createFunction, createNumber, createObject, createString, type Env, type EnvActions, type Path } from "../src/index.ts";
 import { ask, misfit } from "./support/ask.ts";
 
 declare const process: { on(event: "unhandledRejection", listener: () => void): void; off(event: "unhandledRejection", listener: () => void): void };
 
-/** Calls the actions of an env by itself, as plain functions, with `caller` as the second argument that the portals
- * core hands an action. */
+/** Calls the actions of an env without a portal, as plain functions, with `caller` as the second argument, the one that
+ * the portals core passes to an action. */
 const by = (env: Env, caller?: object) => (action: string, payload: unknown) =>
   (env.actions[action as keyof EnvActions] as (payload: unknown, caller?: object) => Promise<unknown>)(payload, caller);
 
-// ── the thermostat of the example, with an uptime that counts how often it is asked ──
+// ── the thermostat of the example, with an uptime that counts how often it is read ──
 
 let sets = 0; // how often the `set` of `target` ran
-let readings = 0; // how often `uptime` was asked
+let readings = 0; // how often `uptime` was read
 
 const thermostat = createEnv({
   id: "thermostat",
@@ -59,20 +59,20 @@ await group("the thermostat: get", async () => {
   check("store holds the first values, and no `set` ran for them", JSON.stringify(thermostat.store) === '{"celsius":18,"target":21,"name":"hall","limits":{"low":5,"high":30}}' && sets === 0);
   await ask(by(thermostat), [
     ["get", [], '{"celsius":18,"target":21,"name":"hall","limits":{"low":5,"high":30},"uptime":1}'],
-    ["get", ["uptime"], "2"], // asked each time it is read
+    ["get", ["uptime"], "2"], // called each time it is read
     ["get", ["celsius"], "18"],
     ["get", ["name"], '"hall"'],
     ["get", ["limits"], '{"low":5,"high":30}'],
     ["get", ["limits", "high"], "30"],
     // what is not there, or has no value
     ["get", ["nothing"], "unknown"],
-    ["get", ["limit"], "unknown"], // a name is compared whole
-    ["get", ["celsius", "more"], "unknown"], // a name past a value
+    ["get", ["limit"], "unknown"], // a name must match exactly
+    ["get", ["celsius", "more"], "unknown"], // a name after a value
     ["get", ["nudge", "input"], "unknown"],
     ["get", ["constructor"], "unknown"], // a name that a plain object would inherit
     ["get", ["__proto__"], "unknown"],
     ["get", ["nudge"], "denied"], // a function has no value
-    // a path that is not a list of texts
+    // a path that is not a list of strings
     ["get", undefined, "unknown"],
     ["get", "celsius", "unknown"],
     ["get", ["limits", 5], "unknown"],
@@ -86,9 +86,9 @@ await group("the thermostat: set", async () => {
   await ask(by(thermostat), [
     ["set", [["target"], 25], "nothing"],
     ["get", ["target"], "25"],
-    ["set", [["target"], 99], "Error: outside the limits"], // refused by its `set`, with what it threw
-    ["get", ["target"], "25"], // and what is kept stays
-    ["set", [["name"], "attic"], "nothing"], // a text with no `set`: the env keeps it
+    ["set", [["target"], 99], "Error: outside the limits"], // rejected by its `set`, with the thrown error
+    ["get", ["target"], "25"], // and the stored value stays
+    ["set", [["name"], "attic"], "nothing"], // a string with no `set`: the env stores it
     ["get", ["name"], '"attic"'],
     ["set", [["limits", "low"], 10], "nothing"],
     ["set", [["target"], 8], "Error: outside the limits"], // the limits as they were set
@@ -99,14 +99,14 @@ await group("the thermostat: set", async () => {
     ["set", [[], 1], "denied"], // nor the env itself
     ["set", [["nudge"], 1], "denied"], // a function has no value
     ["set", [["nothing"], 1], "unknown"],
-    // a value of another type is not taken
+    // a value of another type is rejected
     ["set", [["target"], "warm"], "failed"],
-    ["set", [["target"], Infinity], "failed"], // a number is finite
+    ["set", [["target"], Infinity], "failed"], // a number must be finite
     ["set", [["target"], NaN], "failed"],
     ["set", [["target"], null], "failed"],
     ["set", [["name"], 5], "failed"],
     ["get", ["target"], "25"],
-    // payloads of another form
+    // payloads of the wrong form
     ["set", undefined, "unknown"],
     ["set", [["target"]], "unknown"],
     ["set", ["target", 25], "unknown"],
@@ -120,13 +120,13 @@ await group("the thermostat: call and schema", async () => {
   await ask(by(thermostat), [
     ["call", [["nudge"], 2], "27"],
     ["get", ["target"], "27"],
-    ["call", [["nudge"]], misfit], // it takes a number, and none came
+    ["call", [["nudge"]], misfit], // it takes a number, and none was sent
     ["call", [["nudge"], "2"], misfit],
     ["call", [["nudge"], null], misfit],
-    ["call", [["celsius"], 1], "denied"], // only a function is called
+    ["call", [["celsius"], 1], "denied"], // only a function can be called
     ["call", [[]], "denied"],
     ["call", [["nothing"]], "unknown"],
-    // payloads of another form
+    // payloads of the wrong form
     ["call", undefined, "unknown"],
     ["call", ["nudge"], "unknown"],
     ["call", [["nudge"], 1, 2], "unknown"],
@@ -145,11 +145,11 @@ await group("the thermostat: store", async () => {
   check("what the program assigns is what the other side reads, and it does not pass `set`", sets === 3);
 });
 
-// ── the rules: what is kept, what can be set, and what functions take and give ──
+// ── the rules: what is stored, what can be set, and what functions take and return ──
 
-let level = 3; // the program's own, behind `get`
-const pins: boolean[] = []; // what the `set` of led was handed
-let handed = -1; // how many arguments `defrost` was handed
+let level = 3; // the application's own variable, behind `get`
+const pins: boolean[] = []; // what the `set` of led was called with
+let handed = -1; // how many arguments `defrost` was called with
 
 const lab = createEnv({
   id: "lab",
@@ -235,15 +235,15 @@ await group("the rules: what is kept, and the schema", async () => {
   check("store holds each value that has no `get`, and each object; not a value with `get`, nor a function", Object.keys(lab.store).join() === "count,lit,note,quiet,led,slow,freezer");
   check("no `set` ran for the first values", pins.length === 0);
   await ask(by(lab), [
-    ["schema", undefined, labSchema], // a node says `writable` only where a value can be set; what a function takes says no `writable`
+    ["schema", undefined, labSchema], // a node has `writable` only where a value can be set; a function's input never has `writable`
     ["get", [], '{"count":0,"lit":false,"note":"","level":3,"shown":3,"quiet":false,"led":false,"slow":0,"later":"later","freezer":{"celsius":-18,"label":"peas"}}'],
-    ["get", ["later"], '"later"'], // a `get` that gives a promise
+    ["get", ["later"], '"later"'], // a `get` that returns a promise
   ]);
 });
 
 await group("the rules: set", async () => {
   await ask(by(lab), [
-    ["set", [["level"], 9], "nothing"], // to its `set`: the env keeps nothing
+    ["set", [["level"], 9], "nothing"], // passed to its `set`: the env stores nothing
     ["get", ["shown"], "9"],
     ["set", [["shown"], 1], "denied"], // a `get` and no `set`: nowhere for it to go, writable or not
     ["set", [["quiet"], true], "denied"], // a `set`, but not writable
@@ -251,9 +251,9 @@ await group("the rules: set", async () => {
     ["set", [["led"], true], "nothing"], // kept after its `set`
     ["get", ["led"], "true"],
     ["set", [["led"], 1], "failed"], // 1 is not a boolean
-    ["set", [["slow"], 5], "nothing"], // a `set` that gives a promise: kept once it is kept
+    ["set", [["slow"], 5], "nothing"], // a `set` that returns a promise: stored once the promise resolves
     ["get", ["slow"], "5"],
-    ["set", [["slow"], -1], "denied: below zero"], // a promise that rejects refuses the value, with what it threw
+    ["set", [["slow"], -1], "denied: below zero"], // a promise that rejects fails the set, with the thrown error
     ["get", ["slow"], "5"],
     ["set", [["freezer", "celsius"], -25], "nothing"],
     ["get", ["freezer", "celsius"], "-25"],
@@ -268,7 +268,7 @@ await group("the rules: call", async () => {
     ["call", [["stock"], { celsius: -20, label: "fish" }], "-20"],
     ["get", ["freezer"], '{"celsius":-20,"label":"fish"}'],
     ["call", [["stock"], { label: "cod", celsius: -21 }], "-21"],
-    // and payloads it does not take, with which it is not run
+    // and payloads that it does not accept, for which it is not run
     ["call", [["stock"], { celsius: 1 }], misfit], // a name missing
     ["call", [["stock"], { celsius: 1, label: "x", more: 2 }], misfit], // one name too many
     ["call", [["stock"], { celsius: 1, name: "x" }], misfit], // another name
@@ -277,14 +277,14 @@ await group("the rules: call", async () => {
     ["call", [["stock"], null], misfit],
     ["call", [["stock"]], misfit],
     ["get", ["freezer"], '{"celsius":-21,"label":"cod"}'],
-    // a function that takes nothing is run with nothing, and gives nothing
+    // a function that takes nothing is run with no argument, and returns nothing
     ["call", [["defrost"], 5], "nothing"],
     ["get", ["freezer", "celsius"], "4"],
     ["call", [["defrost"]], "nothing"],
-    ["call", [["chime"]], "nothing"], // with no output, what it gives is not looked at
+    ["call", [["chime"]], "nothing"], // with no output, its return value is ignored
     ["call", [["mix"], 50], "nothing"],
     ["call", [["mix"], "50"], misfit],
-    // a function that throws: what it threw
+    // a function that throws: the error that it threw
     ["call", [["fail"], 0], "Error: the motor is busy"],
     ["call", [["fail"], 1], "denied: locked by the owner"],
     ["call", [["fail"], 2], "timeout"],
@@ -300,11 +300,11 @@ await group("the rules: store", async () => {
   check("an object of the store is an object of values, and so on down", JSON.stringify(lab.store.freezer) === '{"celsius":-30,"label":"cod"}');
 });
 
-// ── the type `any`: whatever a payload can carry, kept and handed over as one value ──
+// ── the type `any`: whatever a payload can carry, stored and passed along as one value ──
 
-let settings: unknown = { mode: "eco" }; // the program's own, behind `get` and `set`
-const settled: unknown[] = []; // what the `set` of settings let through
-const echoed: unknown[][] = []; // what `echo` was handed, call by call
+let settings: unknown = { mode: "eco" }; // the application's own variable, behind `get` and `set`
+const settled: unknown[] = []; // what the `set` of settings accepted
+const echoed: unknown[][] = []; // what `echo` was called with, call by call
 
 const loose = createEnv({
   id: "loose",
@@ -346,10 +346,10 @@ await group("the type any: the schema, and get", async () => {
   check("a value of the type any with no `value` starts at null", loose.store.blank === null);
   await ask(by(loose), [
     ["schema", undefined, looseSchema], // its description, unit and writable, as a number has them, and no children
-    // in the map of an object's values, each stands under its name as it is
+    // in an object's map of values, each appears under its name, unchanged
     ["get", [], '{"doc":{"title":"notes","tags":["a","b"]},"blank":null,"settings":{"mode":"eco"},"box":{"list":[1,[2,3]],"count":2}}'],
     ["get", ["box"], '{"list":[1,[2,3]],"count":2}'],
-    ["get", ["doc"], '{"title":"notes","tags":["a","b"]}'], // whole
+    ["get", ["doc"], '{"title":"notes","tags":["a","b"]}'], // as a whole
     ["get", ["blank"], "null"],
     // a path does not go into it
     ["get", ["doc", "title"], "unknown"],
@@ -370,11 +370,11 @@ await group("the type any: set, as a whole", async () => {
     ["get", ["doc"], "null"],
     ["set", [["doc"], { title: "again", tags: [] }], "nothing"], // a record
     ["get", ["doc"], '{"title":"again","tags":[]}'],
-    // the program's own `get` and `set`
+    // the application's own `get` and `set`
     ["get", ["settings"], '{"mode":"eco"}'],
     ["set", [["settings"], { mode: "away", days: [6, 7] }], "nothing"],
     ["get", ["settings"], '{"mode":"away","days":[6,7]}'],
-    ["set", [["settings"], "off"], "Error: settings are a record"], // refused by its `set`, with what it threw
+    ["set", [["settings"], "off"], "Error: settings are a record"], // rejected by its `set`, with the thrown error
     ["get", ["settings"], '{"mode":"away","days":[6,7]}'],
     // what may not be set, and a path into it
     ["set", [["blank"], { a: 1 }], "denied"], // not writable
@@ -386,12 +386,12 @@ await group("the type any: set, as a whole", async () => {
 
 await group("the type any: call", async () => {
   await ask(by(loose), [
-    // `any` alone: whatever came, and no payload too
+    // `any` alone: whatever was sent, and also no payload
     ["call", [["echo"], { a: [1, { b: null }] }], '{"a":[1,{"b":null}]}'],
     ["call", [["echo"], [1, 2]], "[1,2]"],
     ["call", [["echo"], "text"], '"text"'],
     ["call", [["echo"], null], "null"],
-    ["call", [["echo"]], "nothing"], // handed nothing, and gives nothing
+    ["call", [["echo"]], "nothing"], // called with no argument, and returns nothing
     // `any` among values by name: each name once and nothing else, and anything under that name
     ["call", [["pair"], { name: "alice", extra: { born: 1990 } }], '["alice",{"born":1990}]'],
     ["call", [["pair"], { extra: null, name: "bob" }], '["bob",null]'],
@@ -399,7 +399,7 @@ await group("the type any: call", async () => {
     ["call", [["pair"], { name: "alice", extra: 1, more: 2 }], misfit], // one name too many
     ["call", [["pair"], { name: 5, extra: 1 }], misfit], // a value of another type
     ["call", [["pair"]], misfit],
-    // `output` of `any`: a function that gives nothing is answered with nothing
+    // `output` of `any`: a function that returns nothing results in nothing
     ["call", [["hush"], { a: 1 }], "nothing"],
   ]);
   check("echo was handed each payload as it came, and nothing when none came", JSON.stringify(echoed) === '[[{"a":[1,{"b":null}]}],[[1,2]],["text"],[null],[]]');
@@ -411,7 +411,7 @@ await group("the type any: store", async () => {
   await ask(by(loose), [["get", ["doc"], '["set","by","the program"]']]);
 });
 
-// ── arrays: lists of values of one shape, kept and handed over whole, every element checked ──
+// ── arrays: lists of values of one shape, stored and passed along as a whole, every element checked ──
 
 const shelf = createEnv({
   id: "shelf",
@@ -449,10 +449,10 @@ await group("arrays: the schema, the first values, and get", async () => {
   );
   await ask(by(shelf), [
     ["schema", undefined, shelfSchema], // `of` is the node of one element: no key, and no `writable`
-    // in the map of an object's values, each stands under its name as it is
+    // in an object's map of values, each appears under its name, unchanged
     ["get", [], '{"scores":[],"books":[{"title":"Solaris","year":1961}],"tags":[],"grid":[[1,2],[3]],"box":{"flags":[true],"count":1}}'],
     ["get", ["box"], '{"flags":[true],"count":1}'],
-    ["get", ["books"], '[{"title":"Solaris","year":1961}]'], // whole
+    ["get", ["books"], '[{"title":"Solaris","year":1961}]'], // as a whole
     // a path does not go into it
     ["get", ["books", "0"], "unknown"],
     ["get", ["grid", "0", "0"], "unknown"],
@@ -471,19 +471,19 @@ await group("arrays: set as a whole, when every element is what `of` takes", asy
     ["set", [["scores"], []], "nothing"],
     // an element that does not fit
     ["set", [["scores"], [1, "2"]], "failed"],
-    ["set", [["scores"], [1, NaN]], "failed"], // a number is finite
+    ["set", [["scores"], [1, NaN]], "failed"], // a number must be finite
     ["set", [["scores"], [null]], "failed"],
     ["set", [["books"], [{ title: "Dune" }]], "failed"], // a name missing
     ["set", [["books"], [{ title: "Dune", year: 1965, more: 1 }]], "failed"], // one name too many
     ["set", [["books"], [["Dune", 1965]]], "failed"],
     ["set", [["grid"], [1, 2]], "failed"], // an element of an array of arrays is an array
     ["set", [["grid"], [[1], ["2"]]], "failed"],
-    // a value that is no array
+    // a value that is not an array
     ["set", [["scores"], 5], "failed"],
     ["set", [["scores"], "1,2"], "failed"],
     ["set", [["scores"], { 0: 1, length: 1 }], "failed"],
     ["set", [["scores"], null], "failed"],
-    ["get", ["scores"], "[]"], // and what is kept stays
+    ["get", ["scores"], "[]"], // and the stored value stays
     // what may not be set, and a path into it
     ["set", [["tags"], ["a"]], "denied"], // not writable
     ["set", [["scores", "0"], 1], "unknown"],
@@ -518,10 +518,91 @@ await group("arrays: store", async () => {
   ]);
 });
 
-// ── observe: who is told of a change, with stand-ins for the callers that the portals core hands an action ──
+// ── custom types: the schema reports the custom type name, and the env treats the value as one of `any` ──
 
-/** A stand-in for a caller: its connection, and each notice that it was called with, as the action and the payload as
- * JSON. Each is answered with what `answer` gives. */
+type Card = { title: string; lines: string[] };
+let badge: unknown = "gold"; // the application's own variable, behind `get` and `set`
+
+const desk = createEnv({
+  id: "desk",
+  properties: {
+    color: createCustom<string>({ type: "color", value: "#ff8800", writable: true, unit: "hex", description: "the colour of the lamp" }),
+    card: createCustom<Card>({ type: "card", value: { title: "Hall", lines: ["18 °C"] } }),
+    blank: createCustom({ type: "x-blank" }),
+    badge: createCustom({ type: "badge", writable: true, get: () => badge, set: (value) => void (badge = value) }),
+    box: createObject({ dot: createCustom<string>({ type: "color", value: "#000000", writable: true }) }),
+    palette: createArray({ of: createCustom<string>({ type: "color" }), value: ["#fff"], writable: true }),
+    mix: createFunction({
+      input: { one: createCustom<string>({ type: "color" }), other: createCustom<string>({ type: "color" }) },
+      output: createCustom<string>({ type: "color", description: "the two mixed" }),
+      call: ({ one, other }) => `${one}+${other}`,
+    }),
+    show: createFunction({ input: createCustom<Card>({ type: "card" }), output: createString(), call: (card) => card.title }),
+  },
+});
+
+const deskSchema =
+  '{"type":"object","children":[{"key":"color","type":"color","meta":{"description":"the colour of the lamp","unit":"hex","writable":true}},' +
+  '{"key":"card","type":"card"},{"key":"blank","type":"x-blank"},{"key":"badge","type":"badge","meta":{"writable":true}},' +
+  '{"key":"box","type":"object","children":[{"key":"dot","type":"color","meta":{"writable":true}}]},' +
+  '{"key":"palette","type":"array","meta":{"writable":true},"of":{"type":"color"}},' +
+  '{"key":"mix","type":"function","meta":{"input":{"type":"object","children":[{"key":"one","type":"color"},{"key":"other","type":"color"}]},' +
+  '"output":{"type":"color","meta":{"description":"the two mixed"}}}},' +
+  '{"key":"show","type":"function","meta":{"input":{"type":"card"},"output":{"type":"string"}}}]}';
+
+await group("types of the program's own: the schema says the word, and the value is taken as one of the type any", async () => {
+  check("with no `value` it starts at null", desk.store.blank === null);
+  await ask(by(desk), [
+    ["schema", undefined, deskSchema], // the custom name as the type, at a property, under `of`, `input` and `output`
+    ["get", [], '{"color":"#ff8800","card":{"title":"Hall","lines":["18 °C"]},"blank":null,"badge":"gold","box":{"dot":"#000000"},"palette":["#fff"]}'],
+    ["get", ["card"], '{"title":"Hall","lines":["18 °C"]}'], // as a whole
+    ["get", ["card", "title"], "unknown"], // a path does not go into it
+    // nothing checks the value: whatever a payload can carry is accepted
+    ["set", [["color"], "#00ff00"], "nothing"],
+    ["set", [["color"], 7], "nothing"],
+    ["get", ["color"], "7"],
+    ["set", [["color"], { r: 1, g: [2] }], "nothing"],
+    ["get", ["color"], '{"r":1,"g":[2]}'],
+    ["set", [["box", "dot"], "#111111"], "nothing"],
+    ["get", ["box"], '{"dot":"#111111"}'],
+    ["set", [["card"], { title: "x", lines: [] }], "denied"], // not writable
+    // the application's own `get` and `set`
+    ["set", [["badge"], "silver"], "nothing"],
+    ["get", ["badge"], '"silver"'],
+    // as the `of` of an array, and in a function
+    ["set", [["palette"], ["#000", 5, null]], "nothing"],
+    ["get", ["palette"], '["#000",5,null]'],
+    ["call", [["mix"], { one: "red", other: "blue" }], '"red+blue"'],
+    ["call", [["mix"], { one: "red" }], misfit], // a name missing
+    ["call", [["show"], { title: "Hall", lines: [] }], '"Hall"'],
+  ]);
+  desk.store.color = "#123456";
+  check("store holds it, and the program assigns it as a whole", Object.keys(desk.store).join() === "color,card,blank,box,palette" && (await desk.actions.get(["color"])) === "#123456");
+});
+
+await group("types of the program's own: a word of the env's own types, an empty one and what is no text are wrong arguments", async () => {
+  for (const word of ["number", "string", "boolean", "any", "array", "function", "object", "", 5, undefined, null]) {
+    let thrown: unknown;
+    try {
+      createCustom({ type: word as string });
+    } catch (error) {
+      thrown = error;
+    }
+    check(`createCustom({ type: ${JSON.stringify(word) ?? "undefined"} }) throws a TypeError`, thrown instanceof TypeError);
+  }
+  let none: unknown;
+  try {
+    (createCustom as (options?: unknown) => unknown)();
+  } catch (error) {
+    none = error;
+  }
+  check("createCustom with no options throws a TypeError", none instanceof TypeError);
+});
+
+// ── observe: who is notified of a change, with stubs for the callers that the portals core passes to an action ──
+
+/** A stub for a caller: its connection, and each notification that it was called with, as the action and the payload
+ * as JSON. Each call returns what `answer` returns. */
 const observer = (connection: string, answer: () => Promise<unknown> = async () => undefined) => {
   const told: string[] = [];
   const call = (action: string, payload: unknown): Promise<unknown> => {
@@ -531,8 +612,8 @@ const observer = (connection: string, answer: () => Promise<unknown> = async () 
   return { connection, told, call };
 };
 
-let pressure = 1013; // the program's own, behind `get`
-let fan = 0; // the program's own, behind `get` and `set`
+let pressure = 1013; // the application's own variable, behind `get`
+let fan = 0; // the application's own variable, behind `get` and `set`
 
 const house = createEnv({
   id: "house",
@@ -596,19 +677,19 @@ await group("observe: told after a set, an assignment through store, and `change
   const paths = [["celsius"], ["limits"], ["pressure"], ["fan"], ["guests"], ["notes"]];
   for (const path of paths) await by(house, bob)("observe", [path]);
   await ask(by(house), [
-    ["set", [["celsius"], 22], "nothing"], // a set by the other side that went through
-    ["set", [["celsius"], 99], "Error: too hot"], // and not one that was refused
+    ["set", [["celsius"], 22], "nothing"], // a successful set by the other side
+    ["set", [["celsius"], 99], "Error: too hot"], // and not one that was rejected
     ["set", [["celsius"], "warm"], "failed"],
-    ["set", [["fan"], 3], "nothing"], // a value with `get` and `set`: the env keeps nothing, and tells all the same
+    ["set", [["fan"], 3], "nothing"], // a value with `get` and `set`: the env stores nothing, and still notifies
   ]);
-  house.store.celsius = 22; // an assignment through `store`, of the value that is there: a change all the same
+  house.store.celsius = 22; // an assignment through `store` of the current value: still a change
   house.store.limits.high = 35; // inside an object
   pressure = 1000;
-  house.changed(["pressure"]); // the program says so: a value with a `get`
+  house.changed(["pressure"]); // the application reports it: a value with a `get`
   house.store.guests.push("alice");
-  house.changed(["guests"]); // a kept array changed in place
+  house.changed(["guests"]); // a stored array changed in place
   house.store.notes.text = "hello";
-  house.changed(["notes"]); // a kept value of the type `any` changed in place
+  house.changed(["notes"]); // a stored value of the type `any` changed in place
   check(
     "bob is told of each, with the path that changed and never the value",
     bob.told.join(" | ") ===
@@ -665,11 +746,11 @@ await group("observe: an observer that is gone, or has no `changed`, is forgotte
   const refusing = (thrown: Error) => async () => {
     throw thrown;
   };
-  const erin = observer("erin", refusing(new PortalError("gone", "the connection is over")));
+  const erin = observer("erin", refusing(new PortalError("gone", "the connection is closed")));
   const frank = observer("frank", refusing(new PortalError("unknown", 'no action "changed"')));
   const grace = observer("grace", refusing(new PortalError("failed", "busy")));
   const heidi = observer("heidi", refusing(new Error("not a portal error")));
-  const ivan = observer("ivan", () => new Promise(() => {})); // never answers
+  const ivan = observer("ivan", () => new Promise(() => {})); // never settles
   const all = [erin, frank, grace, heidi, ivan];
   for (const one of all) await by(house, one)("observe", [["limits"]]);
   const set = watch(by(house)("set", [["limits", "low"], 4]));
@@ -689,11 +770,11 @@ await group("observe: an observer that is gone, or has no `changed`, is forgotte
 
 await group("changed: a path that leads to no property is a wrong argument", async () => {
   const lines: [path: unknown, expected: string][] = [
-    [["nothing"], 'TypeError: ["nothing"] leads to no property'],
-    [["guests", "0"], 'TypeError: ["guests","0"] leads to no property'], // a path does not go into an array
-    [["limits", "middle"], 'TypeError: ["limits","middle"] leads to no property'],
-    ["celsius", 'TypeError: "celsius" leads to no property'],
-    [undefined, "TypeError: undefined leads to no property"],
+    [["nothing"], 'TypeError: ["nothing"] does not lead to a property'],
+    [["guests", "0"], 'TypeError: ["guests","0"] does not lead to a property'], // a path does not go into an array
+    [["limits", "middle"], 'TypeError: ["limits","middle"] does not lead to a property'],
+    ["celsius", 'TypeError: "celsius" does not lead to a property'],
+    [undefined, "TypeError: undefined does not lead to a property"],
     [["limits"], "nothing"], // an object
     [[], "nothing"], // the env itself
   ];
