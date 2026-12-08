@@ -2,7 +2,7 @@
 
 An env holds its properties by name: values that are read and set, functions that are called, and objects with properties of their own. A program writes its properties in one statement, with a maker for each, and the env answers the type's five actions from them. The env keeps the values itself. Where a value lives elsewhere, or has to be checked first, the program's own functions step in. Another program enters the env through the portals core, and `envFromActions` lets it call the env by its names: `remote.proxy.target.set(25)`. Entered with `openEnv`, it is also told of each change: `remote.proxy.celsius.observe(fn)`.
 
-It speaks the type `env` as the C library of the same type does: the same four actions, the same payloads and the same codes. It has a fifth action besides, `observe`, which the env of the C library does not have. The schema is the same too, with three things here besides: the types `any` and `array`, and numbers that are not whole or are outside 32 bits. A program that can use an env of the C library can use this one when the env has none of them.
+It speaks the type `env` as the C library of the same type does: the same four actions, the same payloads and the same codes. It has a fifth action besides, `observe`, which the env of the C library does not have. The schema is the same too, with four things here besides: the types `any` and `array`, types of a program's own, and numbers that are not whole or are outside 32 bits. A program that can use an env of the C library can use this one when the env has none of them.
 
 Built, the package is JavaScript with its types. It is an ES module. TypeScript finds its types when the project's `moduleResolution` is `node16`, `nodenext` or `bundler`. A project that says `module: commonjs` and names no `moduleResolution` does not find them. In the repository, the files are TypeScript that Node 22.18 or later runs as they are. The package uses `PortalError` of the portals core, `@ceil-portals/core`, and its types `Portal` and `OpenOptions` for `openEnv`, and nothing else.
 
@@ -100,7 +100,7 @@ The target 25 is kept, after `set` let it through. 99 is refused by `set`, and t
 
 ## The properties
 
-Each property is made by its maker. Every field of a maker may be left out, but the `of` of `createArray`:
+Each property is made by its maker. Every field of a maker may be left out, but the `of` of `createArray` and the `type` of `createCustom`:
 
 | Maker | Type | Fields |
 | --- | --- | --- |
@@ -109,6 +109,7 @@ Each property is made by its maker. Every field of a maker may be left out, but 
 | `createBoolean` | `boolean` | `value`, `unit`, `description`, `writable`, `get`, `set` |
 | `createAny` | `any` | `value`, `unit`, `description`, `writable`, `get`, `set` |
 | `createArray` | `array` | `of`, `value`, `unit`, `description`, `writable`, `get`, `set` |
+| `createCustom` | A word of the program's own | `type`, `value`, `unit`, `description`, `writable`, `get`, `set` |
 | `createFunction` | `function` | `description`, `input`, `output`, `call` |
 | `createObject` | `object` | Its properties, by name: `createObject({ low: createNumber(), high: createNumber() })`. A description of the object itself comes after them: `createObject({ ... }, { description: "the range a target is taken in" })` |
 
@@ -171,11 +172,27 @@ console.log(JSON.stringify((await shelf.actions.schema()).children?.[0]));  // t
 
 On the other side, `envFromActions<typeof properties>` has the same types: `remote.proxy.books.get()` gives a `{ title: string; year: number }[]`, and `remote.proxy.titles.call(1962)` a `string[]`.
 
+A value can also be of a type of the program's own, made with `createCustom`. `type` is the word that the schema says for it, and what the word means is for the two sides to agree on: the env carries the value and the word, and reads neither. It takes the value as it takes one of the type `any`: whatever a payload can carry, kept and handed over as one value, with nothing checked. The type parameter says what the program takes the value to be, as with `createAny`. A side that does not know the word can read the value all the same. The word cannot be one of the env's own (`number`, `string`, `boolean`, `any`, `array`, `function`, `object`), and it cannot be empty: `createCustom` then throws a `TypeError`. A colour that a lamp is set to, which another program can show as the colour it is:
+
+```ts
+import { createEnv, createCustom } from "@ceil-portals/env";
+
+const properties = {
+  color: createCustom<string>({ type: "color", value: "#ff8800", writable: true, description: "the colour of the light" }),
+};
+
+const lamp = createEnv({ id: "lamp", properties });
+
+console.log(JSON.stringify((await lamp.actions.schema()).children?.[0]));  // {"key":"color","type":"color","meta":{"description":"the colour of the light","writable":true}}
+await lamp.actions.set([["color"], "#0088ff"]);
+console.log(await lamp.actions.get(["color"]));                            // #0088ff
+```
+
 ## Values: what the env keeps, and where the program steps in
 
 A value starts at `value`. Left out, that is 0, the empty text, false, null, or for an array an empty list of its own.
 
-- **Kept by the env.** The env keeps every value that has no `get`: a number, a text, a boolean, an array, or a value of the type `any` as one value. A value that is set replaces it. The first value is in place from the start, and is not handed to `set`.
+- **Kept by the env.** The env keeps every value that has no `get`: a number, a text, a boolean, an array, or a value of the type `any` or of a type of the program's own as one value. A value that is set replaces it. The first value is in place from the start, and is not handed to `set`.
 - **`get`.** It is asked each time the value is read, and what it gives is the value. Such a value keeps nothing, has no `value`, and is not in `store`.
 - **`set`.** It is handed a value that the other side sets, before the env keeps it. To refuse the value, it throws: the other side is answered `failed` with the thrown message, or with the code and the message of a thrown `PortalError`, and what the env keeps stays as it was. It gives nothing.
 
@@ -201,7 +218,7 @@ thermostat.store.celsius += 1;
 const high: number = thermostat.store.limits.high;
 ```
 
-Reading gives the kept value. Assigning sets it, without `set`, and the other side reads it at once. Who observes it is told, as "Being told of a change" says. `store` has the types of the makers: `store.limits.high` is a `number`, a wrong name does not compile, and neither does a value with `get` or a function. An object is not assigned as a whole: its values are. A value of the type `any` is assigned as a whole, whatever it holds. So is an array, and its elements have the type that `of` gives.
+Reading gives the kept value. Assigning sets it, without `set`, and the other side reads it at once. Who observes it is told, as "Being told of a change" says. `store` has the types of the makers: `store.limits.high` is a `number`, a wrong name does not compile, and neither does a value with `get` or a function. An object is not assigned as a whole: its values are. A value of the type `any` is assigned as a whole, whatever it holds. So is an array, and its elements have the type that `of` gives. A value of a type of the program's own is assigned as one of the type `any` is.
 
 A kept array, or a kept value of the type `any`, is the env's own list or record: what the program changes in it, such as with `push`, the other side reads at once. Nobody is told of such a change until the program says so with `env.changed`.
 
@@ -210,7 +227,7 @@ A kept array, or a kept value of the type `any`, is the env's own list or record
 A function has `call`, and `input` says what it takes:
 
 - No `input`: `call` is handed nothing, and a payload that came is not looked at.
-- One value maker, such as `input: createNumber({ unit: "°C" })`: `call` gets one value of its type. The payload has to be that one value. With `createAny` it may be anything, or none: `call` gets the payload as it came, and nothing when the call brought none. With `createArray` it has to be a list whose every element is what its `of` takes, here and among values by name.
+- One value maker, such as `input: createNumber({ unit: "°C" })`: `call` gets one value of its type. The payload has to be that one value. With `createAny` it may be anything, or none: `call` gets the payload as it came, and nothing when the call brought none. `createCustom` is taken as `createAny` is. With `createArray` it has to be a list whose every element is what its `of` takes, here and among values by name.
 - An object of value makers, such as `input: { celsius: createNumber(), label: createString() }`: `call` gets one object with those names. The payload has to be an object with each of the names once and nothing else, each with a value of its type, in any order.
 
 A payload that does not fit is answered `failed` with the message "the payload is not what it takes", and `call` does not run.
@@ -237,7 +254,7 @@ A path is a list of names from the env down, such as `["limits", "high"]`. The e
 
 A map of values leaves functions out, since a function has no value. A name in a path is compared whole, and only with the names of the properties: `["limit"]` and `["constructor"]` find nothing.
 
-A value of the type `any` stands in a map of values under its name, as it is, and `get` and `set` at its path take it whole. A path does not go into it: with a record at `["settings"]`, `["settings", "mode"]` finds nothing. An array is the same: with a list at `["books"]`, `["books", "0"]` finds nothing.
+A value of the type `any` stands in a map of values under its name, as it is, and `get` and `set` at its path take it whole. A path does not go into it: with a record at `["settings"]`, `["settings", "mode"]` finds nothing. An array is the same: with a list at `["books"]`, `["books", "0"]` finds nothing. So is a value of a type of the program's own.
 
 ## The schema
 
@@ -246,7 +263,7 @@ The schema is one node, for the env itself. A node has:
 | Key | What it is |
 | --- | --- |
 | `key` | Its name among its siblings, in every node of a `children` list |
-| `type` | `number`, `string`, `boolean`, `any`, `array`, `function`, or `object` |
+| `type` | `number`, `string`, `boolean`, `any`, `array`, `function` or `object`, or the word of a type of the program's own |
 | `meta` | What else is said of it. Left out when nothing is |
 | `of` | With `array`: what one element is, as a node |
 | `children` | With `object`: its properties as a list, in order, each a node |
@@ -327,7 +344,7 @@ await remote.proxy.limits.observe(fn);  // remote.observe(["limits"], fn)
 
 A property with the name of one of the five is one more step: for a property called `set`, `remote.proxy.limits.set.set(5)` sets it. `then` is not reached by dots, so that a place is never taken for a promise: the list reaches it, `remote.get(["then"])`. A call that ends in any other name, such as `remote.proxy.nudge(2)`, throws a `PortalError` with the code `unknown` at once, and nothing is sent. So does a place turned into text or JSON, as `toString` and `toJSON` are names like any other. Nothing is sent until the call at the end, and the same place is the same object each time.
 
-The type parameter says what the env holds. It is the makers' object of the env, `typeof properties`, which a program of its own imports as a type alone (`import type { properties } from "./thermostat.ts"`), or a shape written by hand, such as `{ target: number; limits: { low: number; high: number }; nudge(degrees: number): number }`. Under `proxy`, a value then has `get`, `set`, `observe` and `schema`, an object `get`, `observe`, `schema` and its names, and a function `call` and `schema`, all with the types of the env: a wrong name, a value of another type, `set` on an object, `observe` on a function, and a function called with what it does not take do not compile. A value of the type `any` is a value, whatever it holds, and `proxy` has no names inside it. So is an array. In a shape written by hand, an object is an object of the env and an array type is a value: `{ books: Book[] }` makes `proxy.books.get()` a `Book[]`, with no names under it. So a value of the type `any` that holds a record is written there as `unknown`, and one that holds a list as the list's type. Whether a value can be set is the env's to say. With no type parameter, any name is taken and everything is `unknown`.
+The type parameter says what the env holds. It is the makers' object of the env, `typeof properties`, which a program of its own imports as a type alone (`import type { properties } from "./thermostat.ts"`), or a shape written by hand, such as `{ target: number; limits: { low: number; high: number }; nudge(degrees: number): number }`. Under `proxy`, a value then has `get`, `set`, `observe` and `schema`, an object `get`, `observe`, `schema` and its names, and a function `call` and `schema`, all with the types of the env: a wrong name, a value of another type, `set` on an object, `observe` on a function, and a function called with what it does not take do not compile. A value of the type `any` is a value, whatever it holds, and `proxy` has no names inside it. So is an array, and so is a value of a type of the program's own. In a shape written by hand, an object is an object of the env and an array type is a value: `{ books: Book[] }` makes `proxy.books.get()` a `Book[]`, with no names under it. So a value of the type `any` that holds a record is written there as `unknown`, and one that holds a list as the list's type. Whether a value can be set is the env's to say. With no type parameter, any name is taken and everything is `unknown`.
 
 ## Being told of a change: `observe`
 
@@ -429,7 +446,7 @@ Each gives a promise. A refusal of the env's own rejects it with a `PortalError`
 | Name | What it is |
 | --- | --- |
 | `createEnv` | The env, from `{ id, description, properties }` |
-| `createNumber`, `createString`, `createBoolean`, `createAny`, `createArray` | The makers of values |
+| `createNumber`, `createString`, `createBoolean`, `createAny`, `createArray`, `createCustom` | The makers of values |
 | `createFunction`, `createObject` | The makers of functions and objects |
 | `envFromActions` | The other side of an env of this type, from what `open` gives |
 | `openEnv` | The other side, entered so that it is told of changes |
@@ -443,7 +460,7 @@ Each gives a promise. A refusal of the env's own rejects it with a `PortalError`
 | --- | --- |
 | `src/index.ts` | The makers, the env, `envFromActions` and `openEnv`, and their types |
 | `example.ts` | The example above |
-| `tests/alone.ts` | The env by itself: every answer and every refusal, `store`, arrays, and `observe` with stand-ins for the callers |
+| `tests/alone.ts` | The env by itself: every answer and every refusal, `store`, arrays, types of the program's own, and `observe` with stand-ins for the callers |
 | `tests/portal.ts` | The env through the portals core over a local ether, as the example has it: the description, the schema, the answers and the codes. And values of the type `any` and arrays over `json` and over `cbor`, and `observe` |
 | `tests/remote.ts` | The other side through `envFromActions`, over a local ether: what each call sends and comes to, the refusals, and the places of `proxy`. And `openEnv`, with `observe` at a place |
 | `tests/types.ts` | What the types refuse: the compiler checks it, and nothing runs it |

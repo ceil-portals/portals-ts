@@ -8,7 +8,7 @@
 
 import { PortalError } from "../../core/src/index.ts";
 import { check, finish, group, tick, watch } from "../../core/tests/support/harness.ts";
-import { createAny, createArray, createBoolean, createEnv, createFunction, createNumber, createObject, createString, type Env, type EnvActions, type Path } from "../src/index.ts";
+import { createAny, createArray, createBoolean, createCustom, createEnv, createFunction, createNumber, createObject, createString, type Env, type EnvActions, type Path } from "../src/index.ts";
 import { ask, misfit } from "./support/ask.ts";
 
 declare const process: { on(event: "unhandledRejection", listener: () => void): void; off(event: "unhandledRejection", listener: () => void): void };
@@ -516,6 +516,87 @@ await group("arrays: store", async () => {
     ["get", ["scores"], "[7,8]"],
     ["get", ["box", "flags"], "[false,true]"],
   ]);
+});
+
+// ── types of the program's own: the schema says the program's word, and the env takes the value as one of `any` ──
+
+type Card = { title: string; lines: string[] };
+let badge: unknown = "gold"; // the program's own, behind `get` and `set`
+
+const desk = createEnv({
+  id: "desk",
+  properties: {
+    color: createCustom<string>({ type: "color", value: "#ff8800", writable: true, unit: "hex", description: "the colour of the lamp" }),
+    card: createCustom<Card>({ type: "card", value: { title: "Hall", lines: ["18 °C"] } }),
+    blank: createCustom({ type: "x-blank" }),
+    badge: createCustom({ type: "badge", writable: true, get: () => badge, set: (value) => void (badge = value) }),
+    box: createObject({ dot: createCustom<string>({ type: "color", value: "#000000", writable: true }) }),
+    palette: createArray({ of: createCustom<string>({ type: "color" }), value: ["#fff"], writable: true }),
+    mix: createFunction({
+      input: { one: createCustom<string>({ type: "color" }), other: createCustom<string>({ type: "color" }) },
+      output: createCustom<string>({ type: "color", description: "the two mixed" }),
+      call: ({ one, other }) => `${one}+${other}`,
+    }),
+    show: createFunction({ input: createCustom<Card>({ type: "card" }), output: createString(), call: (card) => card.title }),
+  },
+});
+
+const deskSchema =
+  '{"type":"object","children":[{"key":"color","type":"color","meta":{"description":"the colour of the lamp","unit":"hex","writable":true}},' +
+  '{"key":"card","type":"card"},{"key":"blank","type":"x-blank"},{"key":"badge","type":"badge","meta":{"writable":true}},' +
+  '{"key":"box","type":"object","children":[{"key":"dot","type":"color","meta":{"writable":true}}]},' +
+  '{"key":"palette","type":"array","meta":{"writable":true},"of":{"type":"color"}},' +
+  '{"key":"mix","type":"function","meta":{"input":{"type":"object","children":[{"key":"one","type":"color"},{"key":"other","type":"color"}]},' +
+  '"output":{"type":"color","meta":{"description":"the two mixed"}}}},' +
+  '{"key":"show","type":"function","meta":{"input":{"type":"card"},"output":{"type":"string"}}}]}';
+
+await group("types of the program's own: the schema says the word, and the value is taken as one of the type any", async () => {
+  check("with no `value` it starts at null", desk.store.blank === null);
+  await ask(by(desk), [
+    ["schema", undefined, deskSchema], // the program's word as the type, at a property, under `of`, `input` and `output`
+    ["get", [], '{"color":"#ff8800","card":{"title":"Hall","lines":["18 °C"]},"blank":null,"badge":"gold","box":{"dot":"#000000"},"palette":["#fff"]}'],
+    ["get", ["card"], '{"title":"Hall","lines":["18 °C"]}'], // whole
+    ["get", ["card", "title"], "unknown"], // a path does not go into it
+    // nothing checks the value: whatever a payload can carry is taken
+    ["set", [["color"], "#00ff00"], "nothing"],
+    ["set", [["color"], 7], "nothing"],
+    ["get", ["color"], "7"],
+    ["set", [["color"], { r: 1, g: [2] }], "nothing"],
+    ["get", ["color"], '{"r":1,"g":[2]}'],
+    ["set", [["box", "dot"], "#111111"], "nothing"],
+    ["get", ["box"], '{"dot":"#111111"}'],
+    ["set", [["card"], { title: "x", lines: [] }], "denied"], // not writable
+    // the program's own `get` and `set`
+    ["set", [["badge"], "silver"], "nothing"],
+    ["get", ["badge"], '"silver"'],
+    // as the `of` of an array, and in a function
+    ["set", [["palette"], ["#000", 5, null]], "nothing"],
+    ["get", ["palette"], '["#000",5,null]'],
+    ["call", [["mix"], { one: "red", other: "blue" }], '"red+blue"'],
+    ["call", [["mix"], { one: "red" }], misfit], // a name missing
+    ["call", [["show"], { title: "Hall", lines: [] }], '"Hall"'],
+  ]);
+  desk.store.color = "#123456";
+  check("store holds it, and the program assigns it as a whole", Object.keys(desk.store).join() === "color,card,blank,box,palette" && (await desk.actions.get(["color"])) === "#123456");
+});
+
+await group("types of the program's own: a word of the env's own types, an empty one and what is no text are wrong arguments", async () => {
+  for (const word of ["number", "string", "boolean", "any", "array", "function", "object", "", 5, undefined, null]) {
+    let thrown: unknown;
+    try {
+      createCustom({ type: word as string });
+    } catch (error) {
+      thrown = error;
+    }
+    check(`createCustom({ type: ${JSON.stringify(word) ?? "undefined"} }) throws a TypeError`, thrown instanceof TypeError);
+  }
+  let none: unknown;
+  try {
+    (createCustom as (options?: unknown) => unknown)();
+  } catch (error) {
+    none = error;
+  }
+  check("createCustom with no options throws a TypeError", none instanceof TypeError);
 });
 
 // ── observe: who is told of a change, with stand-ins for the callers that the portals core hands an action ──

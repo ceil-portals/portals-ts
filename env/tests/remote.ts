@@ -10,7 +10,7 @@
 import { createPortal, type OpenOptions, type Side } from "../../core/src/index.ts";
 import { createLocalEther } from "../../ether/src/index.ts";
 import { check, finish, group, tick } from "../../core/tests/support/harness.ts";
-import { createAny, createEnv, createFunction, createNumber, createObject, createString, envFromActions, openEnv } from "../src/index.ts";
+import { createAny, createCustom, createEnv, createFunction, createNumber, createObject, createString, envFromActions, openEnv } from "../src/index.ts";
 import { came, misfit } from "./support/ask.ts";
 
 declare const process: {
@@ -188,6 +188,22 @@ await group("a value and a function of the type any: read, set and called with a
     ["proxy.latest.schema", [], '["schema"]', '{"key":"latest","type":"function","meta":{"input":{"type":"any"},"output":{"type":"any"}}}'],
     ["proxy.shelf.title.get", [], '["get",["shelf","title"]]', "unknown"], // a path does not go into it
   ]);
+});
+
+await group("a value of a type of the program's own: read and set as one value, and its node says the program's word", async () => {
+  type Card = { title: string; lines: string[] };
+  const deskProperties = { card: createCustom<Card>({ type: "card", value: { title: "Hall", lines: ["18 °C"] }, writable: true }) };
+  home.expose({ ...createEnv({ id: "desk", properties: deskProperties }), allow: () => true });
+  const side = await visitor.open("desk");
+  const desk = envFromActions<typeof deskProperties>(side);
+  check("proxy.card.get gives it whole", (await came(desk.proxy.card.get())) === '{"title":"Hall","lines":["18 °C"]}');
+  check(
+    "proxy.card.set takes it whole",
+    (await came(desk.proxy.card.set({ title: "Hall", lines: [] }))) === "nothing" && (await came(desk.get(["card"]))) === '{"title":"Hall","lines":[]}',
+  );
+  check("proxy.card.schema gives its node, with the program's word as the type", (await came(desk.proxy.card.schema())) === '{"key":"card","type":"card","meta":{"writable":true}}');
+  check("a path does not go into it", (await came(desk.get(["card", "title"]))) === "unknown");
+  side.close();
 });
 
 // ── being told of a change: `openEnv`, and `observe` at a place ──

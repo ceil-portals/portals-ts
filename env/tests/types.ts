@@ -6,7 +6,7 @@
 
 import { createPortal } from "../../core/src/index.ts";
 import { createLocalEther } from "../../ether/src/index.ts";
-import { createAny, createArray, createBoolean, createEnv, createFunction, createNumber, createObject, createString, envFromActions, openEnv, type Node } from "../src/index.ts";
+import { createAny, createArray, createBoolean, createCustom, createEnv, createFunction, createNumber, createObject, createString, envFromActions, openEnv, type Node } from "../src/index.ts";
 
 const env = createEnv({
   id: "types",
@@ -316,3 +316,31 @@ watching.proxy.observe((values) => values.nudge);
 const stopped: number = await watching.proxy.target.observe(() => {});
 // @ts-expect-error `openEnv` enters with what `open` takes: an id, or its options
 openEnv(createPortal({ ether: createLocalEther() }), 5);
+
+// ── a type of the program's own: typed by the type parameter, as a value of the type `any` is ──
+
+type Card = { title: string; lines: string[] };
+const deskProperties = {
+  card: createCustom<Card>({ type: "card", value: { title: "Hall", lines: [] }, writable: true }),
+  color: createCustom({ type: "color" }),
+  show: createFunction({ input: createCustom<Card>({ type: "card" }), output: createCustom<string>({ type: "color" }), call: (card) => card.title }),
+};
+const desk = createEnv({ id: "desk", properties: deskProperties });
+const deskCard: Card = desk.store.card;
+desk.store.card = { title: "Hall", lines: ["18 °C"] };
+const deskColor: unknown = desk.store.color;
+const nearDesk = envFromActions<typeof deskProperties>(far);
+const remoteCard: Card = await nearDesk.proxy.card.get();
+await nearDesk.proxy.card.set({ title: "Hall", lines: [] });
+const deskShown: string = await nearDesk.proxy.show.call({ title: "Hall", lines: [] });
+
+// @ts-expect-error the word of the type has to be given
+createCustom({ value: 1 });
+// @ts-expect-error and it is a text
+createCustom({ type: 5 });
+// @ts-expect-error a value of the type that the maker is given
+desk.store.card = { title: "Hall" };
+// @ts-expect-error a path does not go into it
+nearDesk.proxy.card.title;
+// @ts-expect-error the type parameter types the first value too
+createCustom<Card>({ type: "card", value: "a card" });

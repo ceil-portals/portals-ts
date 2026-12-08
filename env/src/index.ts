@@ -6,7 +6,8 @@
 // with properties of its own. The env keeps the value of every value that has no `get`, and answers the type's five
 // actions from its properties. A property is reached by its path, the list of names from the env down to it:
 // `["limits", "high"]`, and `[]` for the env itself. A path does not go into a value of the type `any`, nor into an
-// array.
+// array. A value may also be of a type of the program's own: the schema says the program's word for it, and the env
+// takes the value as it takes one of the type `any`.
 //
 //   schema                            what the env holds, as one node. A payload is not read
 //   get     ["limits", "high"]        the value there. For an object, the values of its properties by name, and so on
@@ -17,7 +18,8 @@
 //                                     above it or under it, and gives nothing. [["limits"], true] stops it
 //
 // It speaks the type as the C library of the same type does: the same payloads, schema and codes. It has besides what
-// that one has not: `observe`, the types `any` and `array`, and numbers that are not whole or are outside 32 bits.
+// that one has not: `observe`, the types `any` and `array`, types of a program's own, and numbers that are not whole
+// or are outside 32 bits.
 // Each action gives a promise. A refusal of the env's own is a `PortalError`: `unknown` when nothing is at the path or
 // the payload is of another form, `denied` when what is there cannot be done this way, `failed` when a value or a
 // payload is not taken. What the program's own `get`, `set` and `call` throw comes as it was thrown.
@@ -42,6 +44,9 @@ export type ValueProperty<Type extends keyof Types = keyof Types, Kept extends b
   readonly writable: boolean;
   /** With `array`: what one element is, one value or values by name. */
   readonly of?: ValueProperty | ObjectProperty<Values>;
+  /** With a type of the program's own: its word, which the schema says as the type. Such a value has the type `any`
+   * here, and the env takes it so. */
+  readonly custom?: string;
   /** Gives its value each time it is read. */
   readonly get: Kept extends true ? undefined : () => Value | Promise<Value>;
   /** Takes a value that the other side sets, before the env keeps it. What it throws refuses the value. */
@@ -77,7 +82,8 @@ export type Properties = { readonly [name: string]: Property };
 export type Node = {
   /** Its name among its siblings, in every node of a list of children. */
   key?: string;
-  type: keyof Types | "function" | "object";
+  /** One of the env's own types, or the word of a type of a program's own. */
+  type: keyof Types | "function" | "object" | (string & {});
   /** What else is said of it. Left out when nothing is. */
   meta?: { description?: string; unit?: string; writable?: true; input?: Node; output?: Node };
   /** With `array`: what one element is, as a node. */
@@ -225,6 +231,32 @@ export const createArray = ((options: Options<unknown[]> & { of: Input; value?: 
   <Of extends Input>(options: { of: Of } & NoInfer<Options<Takes<Of>[]> & { value?: Takes<Of>[] }>): ValueProperty<"array", true, Takes<Of>[]>;
 };
 
+/** The words of the env's own types. A type of the program's own has none of them. */
+const OWN = ["number", "string", "boolean", "any", "array", "function", "object"];
+
+/** A value of a type of the program's own. `type` is its word: the schema says it as the type, and what it means is
+ * for the two sides to agree on. The env takes the value as it takes one of the type `any`: whatever a payload can
+ * carry, as one value, and nothing checks it. `Value` says what the program takes it to be, and is `unknown` when it
+ * is left out. Its first value is null when it is left out. A word of the env's own types, the empty text, and what is
+ * no text are wrong arguments: a `TypeError`. */
+export const createCustom = ((options: Options<unknown> & { type: string; value?: unknown; get?: () => unknown }) => {
+  if (typeof options?.type !== "string" || options.type === "" || OWN.includes(options.type))
+    throw new TypeError(`${JSON.stringify(options?.type)} is not the word of a type of the program's own`);
+  return {
+    type: "any",
+    custom: options.type,
+    value: options.value ?? null,
+    unit: options.unit,
+    description: options.description,
+    writable: options.writable ?? false,
+    get: options.get,
+    set: options.set,
+  };
+}) as {
+  <Value = unknown>(options: NoInfer<{ type: string } & Options<Value> & { get: () => Value | Promise<Value> }>): ValueProperty<"any", false, Value>;
+  <Value = unknown>(options: NoInfer<{ type: string } & Options<Value> & { value?: Value }>): ValueProperty<"any", true, Value>;
+};
+
 // ───────────────────────────────── the env ───────────────────────────────────
 
 /** A value of the property's type: a number that is finite, a text, true or false, or a list whose every element is
@@ -297,7 +329,9 @@ const node = (property: Property, key: string | undefined, travels: boolean): No
   }
   if (property.type === "function" && property.input) meta.input = node(property.input, undefined, true);
   if (property.type === "function" && property.output) meta.output = node(property.output, undefined, true);
-  const said: Node = key === undefined ? { type: property.type } : { key, type: property.type };
+  // A value of a type of the program's own says the program's word.
+  const type = property.type !== "object" && property.type !== "function" && property.custom !== undefined ? property.custom : property.type;
+  const said: Node = key === undefined ? { type } : { key, type };
   if (Object.keys(meta).length > 0) said.meta = meta;
   if (property.type === "array" && property.of) said.of = node(property.of, undefined, true);
   if (property.type === "object") said.children = Object.entries(property.properties).map(([name, child]) => node(child, name, travels));

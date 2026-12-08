@@ -12,7 +12,7 @@
 import { cbor, createPortal, PortalError } from "../../core/src/index.ts";
 import { createLocalEther } from "../../ether/src/index.ts";
 import { check, finish, group, keep, tick } from "../../core/tests/support/harness.ts";
-import { createAny, createArray, createBoolean, createEnv, createFunction, createNumber, createObject, createString, type Node } from "../src/index.ts";
+import { createAny, createArray, createBoolean, createCustom, createEnv, createFunction, createNumber, createObject, createString, type Node } from "../src/index.ts";
 import { ask, misfit } from "./support/ask.ts";
 
 declare const process: { on(event: "unhandledRejection", listener: () => void): void; off(event: "unhandledRejection", listener: () => void): void };
@@ -219,6 +219,31 @@ await group("the type any over the bytes of cbor, where a value may also be byte
   );
   check("every frame between the two portals is bytes", bytes.sent.length > 0 && bytes.sent.every((data) => data instanceof Uint8Array));
   far.close();
+  away.close();
+  near.close();
+});
+
+// A value of a type of the program's own: the other side reads the program's word in the schema, and the value travels
+// as one of the type `any` does.
+await group("a type of the program's own: the schema says its word, and the value travels whole, over json and over cbor", async () => {
+  const desk = () => createEnv({ id: "desk", properties: { card: createCustom({ type: "card", value: { title: "Hall", lines: ["18 °C"] }, writable: true }) } });
+  const lines: [action: string, payload: unknown, expected: string][] = [
+    ["schema", undefined, '{"type":"object","children":[{"key":"card","type":"card","meta":{"writable":true}}]}'],
+    ["get", ["card"], '{"title":"Hall","lines":["18 °C"]}'],
+    ["set", [["card"], { title: "Hall", lines: ["19 °C", "heating"] }], "nothing"],
+    ["get", [], '{"card":{"title":"Hall","lines":["19 °C","heating"]}}'],
+    ["get", ["card", "title"], "unknown"], // a path does not go into it
+  ];
+  home.expose({ ...desk(), allow: () => true });
+  const far = await visitor.open("desk");
+  check("@describe says the type env, as for any env", JSON.stringify(await far.call("@describe")) === '{"id":"desk","type":"env","actions":{}}');
+  await ask(far.call, lines);
+  far.close();
+  const bytes = createLocalEther();
+  const near = createPortal({ ether: bytes, packager: cbor });
+  near.expose({ ...desk(), allow: () => true });
+  const away = createPortal({ ether: bytes.peer(), packager: cbor });
+  await ask((await away.open("desk")).call, lines);
   away.close();
   near.close();
 });
