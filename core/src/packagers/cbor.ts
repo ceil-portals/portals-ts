@@ -2,30 +2,29 @@
 // SPDX-License-Identifier: MIT
 
 // The CBOR packager: a frame as the bytes that the portals library in C writes and reads, in the layout that
-// the portals paradigm sets down under "The frame as text and as bytes":
+// the portals paradigm defines under "The frame as text and as bytes":
 //
 //   a connection frame         [0, from, to, sync, [entry, ...]]
 //   the connection is over     [3, from, to, code, message?]
 //   an entry that calls        [index, name, payload?]
 //   an entry that replies      [index, reply, code, body?]
 //
-// Each entry is wrapped as a byte string, and so is a payload. A whole number takes the fewest bytes that hold it. In
-// a reply, code 0 is a value and its body is the payload. Codes 1 to 5 are the errors, and the body is the message.
+// Each entry is wrapped in a byte string, and so is a payload. An integer is written in the fewest bytes that hold it.
+// In a reply, code 0 is a value and its body is the payload. Codes 1 to 5 are the errors, and the body is the message.
 //
-// `unpack` reads a frame as the C library reads it, and gives what it read in the names of the frame in JSON, for the
-// core to judge. Bytes that are not a list starting with 0 or 3, with a `from` and a `to` as text, are no frame.
-// Outside a payload, a number of 9 bytes and an item that does not state its length are not read, and items after the
-// ones named are not read at all. A part that cannot be read is given so that the core reads it as it reads the same
-// break in JSON text:
+// `unpack` reads a frame as the C library reads it, and returns what it read under the keys of the frame in JSON, for
+// the core to judge. Bytes that are not an array starting with 0 or 3, with a `from` and a `to` as strings, are not a
+// frame. Outside a payload, a number written in 9 bytes and an indefinite-length item are not read, and items after
+// the named ones are not read at all. A part that cannot be read is returned in a form that the core handles as it
+// would handle the same problem in JSON text:
 //
 //   - a `sync` or a `queue` that cannot be read is `null`, and so is an entry whose index cannot be read;
-//   - an entry that cannot be read in full keeps its index, and the index it replies to when that was read, with
+//   - an entry that cannot be read in full keeps its index, and the index it replies to if that was read, with
 //     `error: null` in place of the rest;
 //   - in the ended frame, a code or a message that cannot be read is `null`;
-//   - a code that has no name, such as 0 in the ended frame, is given as its number.
+//   - a code that has no name, such as 0 in the ended frame, is returned as its number.
 //
-// Text is UTF-8. A byte that begins no character is read as U+FFFD, and a text with half of a pair of surrogates
-// cannot be packed.
+// Strings are UTF-8. An invalid UTF-8 byte is read as U+FFFD, and a string with a lone surrogate cannot be packed.
 
 import type { Entry, Failure, Frame, Packager } from "../types.ts";
 import { CODES, isNumber, isObject } from "../helpers.ts";
@@ -33,49 +32,49 @@ import { CODES, isNumber, isObject } from "../helpers.ts";
 // The major types of the items that frames and payloads are made of, and the simple values among them.
 const UINT = 0, NEGATIVE = 1, BYTES = 2, TEXT = 3, LIST = 4, MAP = 5, SIMPLE = 7;
 const FALSE = 20, TRUE = 21, NULL = 22;
-// Which frame: its first item.
+// The kind of frame, given by its first item.
 const CONNECTION = 0, ENDED = 3;
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { ignoreBOM: true }); // keeps a text's first character, whatever it is
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true }); // keeps a string's first character, whatever it is
 
 // ───────────────────────────────── pack ──────────────────────────────────────
 
-/** The head of an item: its major type, and a whole number in the fewest bytes that hold it. */
+/** Writes the head of an item: its major type, and an integer in the fewest bytes that hold it. */
 const head = (out: number[], major: number, n: number): void => {
   const [info, size] = n < 24 ? [n, 0] : n < 0x100 ? [24, 1] : n < 0x10000 ? [25, 2] : n < 0x100000000 ? [26, 4] : [27, 8];
   out.push((major << 5) | info);
   for (let at = size - 1; at >= 0; at--) out.push(Math.floor(n / 256 ** at) % 256);
 };
 
-/** A text or bytes: the head with the length, then the bytes. */
+/** Writes a string or bytes: the head with the length, then the bytes. */
 const put = (out: number[], major: number, bytes: ArrayLike<number>): void => {
   head(out, major, bytes.length);
   for (let at = 0; at < bytes.length; at++) out.push(bytes[at]);
 };
 
-/** A text, in UTF-8. Half of a pair of surrogates has no UTF-8, so a text that holds one cannot be packed. */
+/** Writes a string in UTF-8. A lone surrogate has no UTF-8 form, so a string that holds one cannot be packed. */
 const text = (out: number[], value: unknown): void => {
-  if (typeof value !== "string" || /\p{Cs}/u.test(value)) throw new TypeError("a text is a string of whole characters");
+  if (typeof value !== "string" || /\p{Cs}/u.test(value)) throw new TypeError("the value must be a string without lone surrogates");
   put(out, TEXT, encoder.encode(value));
 };
 
-/** A number of the frame: its sync, an index, the index that a reply answers. */
+/** Writes a number of the frame: its sync, an index, or the index of the call that a reply is for. */
 const whole = (out: number[], value: unknown): void => {
-  if (!isNumber(value, 0)) throw new TypeError("a number of a frame is whole, from 0 to 4294967295");
+  if (!isNumber(value, 0)) throw new TypeError("a frame number must be an integer from 0 to 4294967295");
   head(out, UINT, value);
 };
 
-/** An error: the number of its code, then its message when it has one. */
+/** Writes an error: the number of its code, then its message if it has one. */
 const error = (out: number[], { code, message }: Failure): void => {
   const number = CODES.indexOf(code) + 1;
-  if (number === 0) throw new TypeError(`the code of an error is one of ${CODES.join(", ")}`);
+  if (number === 0) throw new TypeError(`an error code must be one of ${CODES.join(", ")}`);
   head(out, UINT, number);
   if (message !== undefined) text(out, message);
 };
 
-/** A payload: plain data, and bytes as a `Uint8Array`. A whole number that JavaScript holds exactly is whole in CBOR
- * too, and any other number is a float of 64 bits. A key whose value is `undefined` has no value, and is left out.
+/** Writes a payload: plain data, and bytes as a `Uint8Array`. An integer that JavaScript holds exactly is an integer
+ * in CBOR too, and any other number is a 64-bit float. A key whose value is `undefined` has no value, and is omitted.
  * Anything else that is not plain data cannot be packed. */
 const value = (out: number[], data: unknown): void => {
   if (data === false || data === true || data === null) head(out, SIMPLE, data === false ? FALSE : data === true ? TRUE : NULL);
@@ -96,10 +95,10 @@ const value = (out: number[], data: unknown): void => {
       text(out, key);
       value(out, item);
     }
-  } else throw new TypeError(`a payload is plain data, and ${typeof data} is not`);
+  } else throw new TypeError(`a payload must be plain data, not ${typeof data}`);
 };
 
-/** An entry, bare: [index, name, payload?] or [index, reply, code, body?]. */
+/** Writes an entry, unwrapped: [index, name, payload?] or [index, reply, code, body?]. */
 const entry = (one: Entry): number[] => {
   const out: number[] = [];
   if ("error" in one) {
@@ -124,7 +123,7 @@ const entry = (one: Entry): number[] => {
   return out;
 };
 
-/** Both frames begin [which, from, to, ...]. */
+/** Both frames begin with [which, from, to, ...]. */
 const begin = (out: number[], items: number, which: number, frame: Frame): void => {
   head(out, LIST, items);
   head(out, UINT, which);
@@ -151,8 +150,8 @@ const pack = (frame: Frame): Uint8Array => {
 /** Bytes being read, an item at a time. `at` is -1 once something could not be read, and nothing more is read. */
 type Reader = { bytes: Uint8Array; at: number };
 
-/** The next item's major type, its five low bits, and the number at its head, from up to 8 bytes after the first.
- * `undefined` when the bytes end first, or when the head states no number. */
+/** Reads the next item's major type, its five low bits, and the number in its head, from up to 8 bytes after the
+ * first. Returns `undefined` if the bytes end first, or if the head holds no number. */
 const headOf = (r: Reader): { major: number; info: number; n: number } | undefined => {
   if (r.at < 0 || r.at >= r.bytes.length) return undefined;
   const first = r.bytes[r.at++], info = first & 31;
@@ -163,9 +162,9 @@ const headOf = (r: Reader): { major: number; info: number; n: number } | undefin
   return { major: first >> 5, info, n };
 };
 
-/** The number at the head of the next item of a frame, when the item is of this major type: a whole number, a
- * length, how many items a list has. `null` when it is not, or when the number takes 8 bytes: then nothing more is
- * read. */
+/** Reads the number in the head of the next item of a frame, if the item is of this major type: an integer, a
+ * length, or how many items an array has. Returns `null` if it is not, or if the number takes 8 bytes, and then
+ * nothing more is read. */
 const read = (r: Reader, major: number): number | null => {
   const item = headOf(r);
   if (item?.major === major && item.info < 27) return item.n;
@@ -173,7 +172,8 @@ const read = (r: Reader, major: number): number | null => {
   return null;
 };
 
-/** The bytes that the next item of a frame holds, a text or bytes, where they are. `null` when it cannot be read. */
+/** Returns the bytes that the next item of a frame holds, a string or bytes, without copying them, or `null` if the
+ * item cannot be read. */
 const span = (r: Reader, major: number): Uint8Array | null => {
   const length = read(r, major);
   if (length === null || r.at + length > r.bytes.length) {
@@ -189,22 +189,22 @@ const textOf = (r: Reader): string | null => {
   return bytes === null ? null : decoder.decode(bytes);
 };
 
-/** A code by its name. A code that has no name is given as its number, and one that cannot be read as `null`. */
+/** A code as its name. A code that has no name is returned as its number, and one that cannot be read as `null`. */
 const nameOf = (code: number | null): unknown => (code === null ? null : (CODES[code - 1] ?? code));
 
-/** A float of 16 bits, from its bits: a sign, 5 bits of exponent, 10 of fraction. */
+/** A 16-bit float, from its bits: a sign bit, 5 exponent bits and 10 fraction bits. */
 const half = (bits: number): number => {
   const exponent = (bits >> 10) & 31, fraction = bits & 1023;
   const magnitude = exponent === 0 ? fraction * 2 ** -24 : exponent === 31 ? (fraction === 0 ? Infinity : NaN) : (1024 + fraction) * 2 ** (exponent - 25);
   return bits & 0x8000 ? -magnitude : magnitude;
 };
 
-/** The next item of a payload, as plain data. A whole number takes up to 9 bytes, and a float 16, 32 or 64 bits. It
- * throws at anything else: a tag, another simple value, an item that does not state its length, a map with a key
- * that is not text, bytes that end too soon. */
+/** Reads the next item of a payload as plain data. An integer takes up to 9 bytes, and a float 16, 32 or 64 bits. It
+ * throws on anything else: a tag, another simple value, an indefinite-length item, a map with a key that is not a
+ * string, or bytes that end too soon. */
 const valueOf = (r: Reader): unknown => {
   const item = headOf(r);
-  if (!item) throw new TypeError("no item that states its length");
+  if (!item) throw new TypeError("expected a definite-length item");
   const { major, info, n } = item;
   if (major === UINT) return n;
   if (major === NEGATIVE) return -1 - n;
@@ -224,23 +224,23 @@ const valueOf = (r: Reader): unknown => {
     const pairs: [string, unknown][] = [];
     while (pairs.length < n) {
       const key = valueOf(r);
-      if (typeof key !== "string") throw new TypeError("a key of a map is text");
+      if (typeof key !== "string") throw new TypeError("a map key must be a string");
       pairs.push([key, valueOf(r)]);
     }
-    return Object.fromEntries(pairs); // a key such as "__proto__" is a key of its own
+    return Object.fromEntries(pairs); // a key such as "__proto__" becomes an ordinary own key
   }
-  if (major !== SIMPLE) throw new TypeError("a tag");
+  if (major !== SIMPLE) throw new TypeError("tags are not supported");
   if (info >= FALSE && info <= NULL) return [false, true, null][info - FALSE];
   // A float's bits are the bytes that the head was read from.
   const floats = new DataView(r.bytes.buffer, r.bytes.byteOffset, r.bytes.byteLength);
   if (info === 25) return half(n);
   if (info === 26) return floats.getFloat32(r.at - 4);
   if (info === 27) return floats.getFloat64(r.at - 8);
-  throw new TypeError("a simple value that is not false, true, null or a float");
+  throw new TypeError("a simple value must be false, true, null or a float");
 };
 
-/** The payload wrapped in the next item: `{ payload }`, `{}` for a wrapper of no bytes, which holds no payload, and
- * `null` when it cannot be read. A wrapper holds one value, and nothing after it. */
+/** Reads the payload wrapped in the next item: `{ payload }`, `{}` for a wrapper of zero bytes, which holds no
+ * payload, or `null` if it cannot be read. A wrapper holds one value, and nothing after it. */
 const payloadOf = (r: Reader): { payload?: unknown } | null => {
   const bytes = span(r, BYTES);
   if (bytes === null) return null;
@@ -250,11 +250,11 @@ const payloadOf = (r: Reader): { payload?: unknown } | null => {
     const payload = valueOf(inner);
     return inner.at === bytes.length ? { payload } : null;
   } catch {
-    return null; // none of the kinds a payload is made of, or nested deeper than the stack goes
+    return null; // not one of the kinds a payload is made of, or nested deeper than the stack allows
   }
 };
 
-/** An entry, from the bytes it was wrapped in. A call's second item is text, and a reply's is not. */
+/** Reads an entry from the bytes it was wrapped in. A call's second item is a string, and a reply's is not. */
 const entryOf = (bytes: Uint8Array): unknown => {
   const r: Reader = { bytes, at: 0 };
   const items = read(r, LIST), index = read(r, UINT);
@@ -275,8 +275,8 @@ const entryOf = (bytes: Uint8Array): unknown => {
   return { index, reply, error: message === undefined ? { code: nameOf(code) } : { code: nameOf(code), message } };
 };
 
-/** The entries of a connection frame: as many as it says it carries, for as long as its bytes go on. An entry that is
- * not a byte string cannot be stepped over: it is `null`, and the last. */
+/** Reads the entries of a connection frame: as many as it declares, for as long as its bytes last. An entry that is
+ * not a byte string cannot be skipped over: it is `null`, and the last one read. */
 const entriesOf = (r: Reader, count: number): unknown[] => {
   const queue: unknown[] = [];
   while (queue.length < count && r.at >= 0 && r.at < r.bytes.length) {

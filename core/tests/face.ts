@@ -1,9 +1,9 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// What a consumer writes, end to end: portals joined by a local ether.
+// The code that an application writes, end to end: portals connected by a local ether.
 //
-// Each portal draws its numbers from a count of its own, so every run sends the same frames.
+// Each portal draws its numbers from its own counter, so every run sends the same frames.
 //
 //   FRAMES_OUT=frames.jsonl node tests/face.ts
 //
@@ -25,13 +25,13 @@ const medium = (): LocalEther => {
 
 const portalOn = (ether: LocalEther): Portal => createPortal({ ether, extend: { random: counting(1000 * portals++) } });
 
-/** Two portals joined by one link: `home` exposes, and `away` visits as "alice". */
+/** Two portals connected by one link: `home` exposes, and `away` visits as "alice". */
 const pair = () => {
   const ether = medium();
   return { ether, home: portalOn(ether), away: portalOn(ether.peer({ who: "alice" })) };
 };
 
-/** How a promise ended: "kept", or the code and the message it was rejected with. */
+/** How a promise ended: "kept" if it resolved, or the code and the message it was rejected with. */
 const ending = (work: Promise<unknown>): Promise<string> =>
   work.then(
     () => "kept",
@@ -145,13 +145,13 @@ await group("allow", async () => {
     described.id === "club" && asked.includes("alice @describe") && asked.filter((one) => one === "alice hello").length === 1,
   );
   const bob = portalOn(ether.peer({ who: "bob" }));
-  check("a visitor that is not let in: open rejects with denied", (await ending(bob.open("club"))) === "denied:not let in" && asked.at(-1) === "bob @enter");
+  check("a visitor that is not let in: open rejects with denied", (await ending(bob.open("club"))) === "denied:not accepted" && asked.at(-1) === "bob @enter");
 });
 
 await group("exposed with no allow", async () => {
   const { home, away } = pair();
   home.expose({ id: "vault", actions: { look: () => "gold" } });
-  check("exposed with no allow: open rejects with denied, and the message is not let in", (await ending(away.open("vault"))) === "denied:not let in");
+  check("exposed with no allow: open rejects with denied, and the message is not accepted", (await ending(away.open("vault"))) === "denied:not accepted");
   check("exposed with no allow: describe rejects with denied", (await codeOf(away.describe("vault"))) === "denied");
   check("and after both, the host holds no connection", home.state().connections.size === 0);
 });
@@ -294,12 +294,12 @@ await group("timeouts, and calls that wait when the connection ends", async () =
   await tick();
   check("calls that still wait when their connection ends reject with gone", hanging.every((call) => call.code === "gone"));
 
-  const lone = medium(); // an end with no peer: nothing answers
+  const lone = medium(); // an end with no peer: nothing responds
   const turned = await ending(portalOn(lone).open({ id: "nowhere", timeout: 20 }));
   const last = JSON.parse(String(lone.sent.at(-1)));
   check(
     "an open that waits longer than its timeout rejects with timeout, and leaves with the ended frame",
-    turned === "timeout:not let in in time" && lone.sent.length === 2 && last.error.code === "gone",
+    turned === "timeout:not accepted in time" && lone.sent.length === 2 && last.error.code === "gone",
   );
 });
 
@@ -402,8 +402,8 @@ await group("wrong arguments", async () => {
       thrown = error;
     }
     check(
-      `expose throws for an ${name} that is no function: a TypeError, "${name} is a function", and nothing is exposed under its id`,
-      thrown instanceof TypeError && thrown.message === `${name} is a function` && !home.state().exposed.has("wrong"),
+      `expose throws for an ${name} that is no function: a TypeError, "${name} must be a function", and nothing is exposed under its id`,
+      thrown instanceof TypeError && thrown.message === `${name} must be a function` && !home.state().exposed.has("wrong"),
     );
   }
   home.expose({ id: "right", actions, allow: () => true });
@@ -418,14 +418,14 @@ await group("wrong arguments", async () => {
     (await Promise.all(wrong.map(codeOf))).every((code) => code === "TypeError"),
   );
   check(
-    'open rejects for an onClose that is no function: a TypeError, "onClose is a function", and no connection is begun',
-    (await ending(away.open({ id: "right", onClose: "yes" as never }))) === "TypeError: onClose is a function" && away.state().connections.size === 0,
+    'open rejects for an onClose that is no function: a TypeError, "onClose must be a function", and no connection is begun',
+    (await ending(away.open({ id: "right", onClose: "yes" as never }))) === "TypeError: onClose must be a function" && away.state().connections.size === 0,
   );
   const timeouts: unknown[] = ["50", -1, NaN, Infinity, 2147483648];
   const opens = await Promise.all(timeouts.map((timeout) => ending(away.open({ id: "right", timeout: timeout as number }))));
   check(
-    'open rejects for a timeout of "50", -1, NaN, Infinity or 2147483648: a TypeError, "a timeout is milliseconds, from 0 to 2147483647"',
-    opens.every((text) => text === "TypeError: a timeout is milliseconds, from 0 to 2147483647"),
+    'open rejects for a timeout of "50", -1, NaN, Infinity or 2147483648: a TypeError, "timeout must be a number of milliseconds from 0 to 2147483647"',
+    opens.every((text) => text === "TypeError: timeout must be a number of milliseconds from 0 to 2147483647"),
   );
   const taken = [0, 2147483647].map((timeout) => away.open({ id: "right", timeout }));
   check("open takes the timeouts 0 and 2147483647", (await Promise.all(taken.map(codeOf))).every((code) => code === undefined));
@@ -442,7 +442,7 @@ await group("wrong arguments", async () => {
   await tick();
   check(
     'call rejects for a timeout of "50", -1, NaN, Infinity or 2147483648 with the same TypeError, and says no entry: nothing is sent, and the record keeps its next index',
-    calls.every((text) => text === "TypeError: a timeout is milliseconds, from 0 to 2147483647") && ether.sent.length === sent && record !== undefined && record.next === next,
+    calls.every((text) => text === "TypeError: timeout must be a number of milliseconds from 0 to 2147483647") && ether.sent.length === sent && record !== undefined && record.next === next,
   );
   const answers = await Promise.all([0, 2147483647].map((timeout) => codeOf(right.call("hello", undefined, { timeout }))));
   check("call takes the timeouts 0 and 2147483647", answers.every((code) => code === undefined));
@@ -494,7 +494,7 @@ await group("the program's own code throws", async () => {
 });
 
 await group("an ether that delivers at once", async () => {
-  // Two ends that hand a frame over inside `etherSend`, so a frame arrives while the sender's member is still running.
+  // Two ends that deliver a frame inside `etherSend`, so a frame arrives while the sender's member is still running.
   const ends: { [name: string]: Portal["receive"] | undefined } = {};
   const direct = (mine: string, theirs: string): Ether<string> => ({
     etherAttach: (_, portal) => void (ends[mine] = portal.receive),

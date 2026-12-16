@@ -1,22 +1,22 @@
 # The portals core over HTTP
 
-`@ceil-portals/http` carries the frames of [the portals core](../core/README.md) over HTTP, as the part "Over HTTP" of the portals paradigm sets it down: a request carries one frame as JSON text to the portal's address, and its response at most one frame back. One side asks, with `fetch`, in a browser or in Node. The other side answers: `handle` takes a `Request` and gives its `Response`, so any server that speaks the two can take it. The answering side holds a request while it has nothing to say, so that a reply that comes later, or a call back to the visitor, goes out at once.
+`@ceil-portals/http` carries the frames of [the portals core](../core/README.md) over HTTP, as the section [Over HTTP](https://github.com/ceil-portals/portals-paradigm#over-http) of the portals paradigm defines it: a request carries one frame as JSON text to the portal's address, and its response carries at most one frame back. The client side sends the requests, with `fetch`, in a browser or in Node. The server side responds: `handle` takes a `Request` and returns its `Response`, so any server that works with these two types can use it. The server side uses long polling: it holds a request open while it has nothing to send, so that a reply that comes later, or a call back to the visitor, goes out immediately.
 
-Built, the package is JavaScript with its types. It is an ES module. TypeScript finds its types when the project's `moduleResolution` is `node16`, `nodenext` or `bundler`. A project that says `module: commonjs` and names no `moduleResolution` does not find them. In the repository, the files are TypeScript that Node 22.18 or later runs as they are. The package uses the portals core, [`@ceil-portals/core`](../core/README.md), and the ethers of [`@ceil-portals/ether`](../ether/README.md), and nothing else.
+The package ships compiled JavaScript with type declarations, as an ES module. TypeScript resolves the types when your project's `moduleResolution` is `node16`, `nodenext` or `bundler`. A project that sets `module: commonjs` without setting `moduleResolution` does not find them. In the repository, the source files are TypeScript, which Node 22.18 or later runs directly. The package depends only on the portals core, [`@ceil-portals/core`](../core/README.md), and the ethers of [`@ceil-portals/ether`](../ether/README.md).
 
-The package is on npm. A program takes the portals core and the ethers with it:
+The package is on npm. Install it together with the portals core and the ethers:
 
 ```sh
 npm install @ceil-portals/http @ceil-portals/ether @ceil-portals/core
 ```
 
-## The asking side
+## The client side
 
 ```ts
 import { createPortal } from "@ceil-portals/core";
 import { createHttpClientEther } from "@ceil-portals/http";
 
-// What this program signed in with. It is asked for at every request.
+// What you signed in with. The ether reads it at every request.
 const session = { token: "7f3c9a" };
 
 const portal = createPortal({ ether: createHttpClientEther({ url: "https://example.com/portal", token: () => session.token }) });
@@ -25,9 +25,9 @@ console.log(await sensor.call("read"));
 portal.close();
 ```
 
-Each frame leaves as one `POST` to `url`, with `Content-Type: application/json`, and with `Authorization: Bearer` and the token when `token` gives one. `portal.open({ id, link })` asks the address that `link` names instead, so one ether reaches several portals. The token is for the portal at `url`: a request to the address of a `link` carries none. A response of `200` brings a frame back, or nothing when its body is empty. `401`, `403` and `404` mean that the portal will not have this client: `open` rejects with `denied`, every connection over that address is over with `denied`, and none of them asks again. Any other status, or no response at all, loses the frame, and what it carried is said again on the clock.
+Each frame is sent as one `POST` to `url`, with `Content-Type: application/json`, and with `Authorization: Bearer` and the token when `token` returns one. `portal.open({ id, link })` sends to the address that `link` specifies instead, so one ether can reach several portals. The token is for the portal at `url`: a request to the address of a `link` carries none. A `200` response carries a frame back, or nothing when its body is empty. `401`, `403` and `404` mean that the portal rejects this client: `open` rejects with `denied`, every connection over that address ends with `denied`, and none of them sends another request. Any other status, or no response at all, loses the frame, and the polling timer resends what it carried.
 
-## The answering side
+## The server side
 
 ```ts
 import { createPortal } from "@ceil-portals/core";
@@ -37,25 +37,25 @@ const ether = createHttpServerEther();
 const portal = createPortal({ ether });
 portal.expose({ id: "sensor", actions: { read: (_payload, caller) => `21 degrees, for ${caller.who}` }, allow: () => true });
 
-// The server's own check of the token: here, one account and its token.
+// The server's own token check: here, one account and its token.
 const accountOf = (authorization: string | null): string | undefined => (authorization === "Bearer 7f3c9a" ? "alice" : undefined);
 
-// What the server does with each request to the portal's address.
+// How the server handles each request to the portal's address.
 const serve = async (request: Request): Promise<Response> => {
   const account = accountOf(request.headers.get("Authorization"));
-  // A client that the server will not have gets 401 here, and `handle` is not called.
+  // A client that the server rejects gets 401 here, and `handle` is not called.
   if (account === undefined) return new Response(null, { status: 401 });
   return ether.handle({ request, who: account });
 };
 ```
 
-`serve` goes as it is to any server that speaks `Request` and `Response`, such as `Deno.serve(serve)` or `Bun.serve({ fetch: serve })`.
+You can pass `serve` unchanged to any server that works with `Request` and `Response`, such as `Deno.serve(serve)` or `Bun.serve({ fetch: serve })`.
 
-`handle({ request, who })` answers one request. A `POST` gets `200` with `Content-Type: application/json`, and with the frame to answer with as its body, or an empty body when there is none. Any other method gets `405`. `who` is who the request vouches for, such as the account that its token names: the exposed actions see it as `caller.who`, and a connection's frames are taken only from who began it. When the program's own code throws while the portal takes the frame, such as `allow`, the answer is `500`, which the asking side takes for a frame lost.
+`handle({ request, who })` responds to one request. A `POST` gets `200` with `Content-Type: application/json`, and with the frame to respond with as its body, or an empty body when there is none. Any other method gets `405`. `who` is the sender's identity, as reported by the ether: any value, such as the account that the request's token identifies, or `undefined` when the ether identifies nobody. The exposed actions see it as `caller.who`, and the portal accepts a connection's frames only from the identity that began the connection. When your own code, such as `allow`, throws while the portal processes the frame, the response is `500`, which the client side treats as a lost frame.
 
-Which tokens the server takes, and how a client gets one, is the server's own business. It checks the token before `handle`, and answers a client that it will not have with `401`, `403` or `404` itself. The asking side then gives up every connection over that address.
+Which tokens the server accepts, and how a client gets one, is up to the server. It checks the token before it calls `handle`, and itself responds with `401`, `403` or `404` to a client that it rejects. The client side then gives up every connection over that address.
 
-Both sides in one process, with no port, for checks and for trying things out: the asking side's `fetch` hands each request to `serve`.
+You can run both sides in one process, with no port, for tests and experiments: the client side's `fetch` passes each request to `serve`.
 
 ```ts
 import { createHttpClientEther } from "@ceil-portals/http";
@@ -73,9 +73,9 @@ near.close();
 portal.close();
 ```
 
-### With Node's own `http`
+### With Node's built-in `http`
 
-Node's `http` does not speak `Request` and `Response`. There, each request's body goes to the ether's `exchange({ data, who })`, as in [`@ceil-portals/ether`](../ether/README.md):
+Node's `http` does not use `Request` and `Response`. With it, pass each request's body to the ether's `exchange({ data, who })`, as in [`@ceil-portals/ether`](../ether/README.md):
 
 ```ts
 import { createServer } from "node:http";
@@ -88,7 +88,7 @@ const portal = createPortal({ ether });
 portal.expose({ id: "sensor", actions: { read: () => ({ celsius: 21 }) }, allow: () => true });
 
 createServer(async (request, response) => {
-  // The server's own check of the token goes here, as in `serve` above.
+  // The server's own token check goes here, as in `serve` above.
   try {
     const answer = await ether.exchange({ data: await text(request) });
     response.writeHead(200, { "Content-Type": "application/json" }).end(answer ?? "");
@@ -100,42 +100,42 @@ createServer(async (request, response) => {
 
 ## The options
 
-`createHttpClientEther(options)` gives the ether of the asking side:
+`createHttpClientEther(options)` returns the ether of the client side:
 
-| Option | What it is |
+| Option | Description |
 | --- | --- |
-| `url` | The portal's address, as text or a `URL`. A connection whose `open` was given a `link` asks that address instead |
-| `token` | Asked at every request to `url`. What it gives, or the promise of it, is sent as `Authorization: Bearer <it>`. When it gives nothing, the request has no such header. A request to the address of a `link` carries none, and does not ask |
-| `fetch` | What makes the requests. The global `fetch` when left out |
-| `again` | Every so many milliseconds, every connection asks once, but one that `hold` leaves alone. 1000 when left out |
-| `hold` | In milliseconds: for how long the clock leaves alone a connection whose entries are all confirmed while its newest request waits for its answer. 30000 when left out: longer than the answering side holds a request when its own `hold` is left out, so a request that is held that long is answered before the clock asks again |
+| `url` | The portal's address, as a string or a `URL`. A connection whose `open` was given a `link` sends its requests to that address instead |
+| `token` | Called at every request to `url`. Its return value, or the value its promise resolves to, is sent as `Authorization: Bearer <it>`. When it returns nothing, the request has no such header. A request to the address of a `link` carries no token, and does not call `token` |
+| `fetch` | The function that makes the requests. Default: the global `fetch` |
+| `again` | The polling interval, in milliseconds. Each connection sends one request per interval, unless `hold` is keeping it idle. Default: 1000 |
+| `hold` | How long, in milliseconds, the polling timer skips a connection whose entries are all acknowledged while its newest request is still waiting for a response. Default: 30000, which is longer than the server side holds a request with its default `hold`, so a request that is held that long gets its response before the client side polls again |
 
-`createHttpServerEther(options)` gives the ether of the answering side, with `handle({ request, who })`, and `exchange({ data, who })` for a server that does not speak `Request` and `Response`:
+`createHttpServerEther(options)` returns the ether of the server side, with `handle({ request, who })`, and `exchange({ data, who })` for a server that does not use `Request` and `Response`:
 
-| Option | What it is |
+| Option | Description |
 | --- | --- |
-| `hold` | In milliseconds: for how long a request is held when the portal has nothing to say to it but where it stands. 25000 when left out |
+| `hold` | How long, in milliseconds, the server side holds a request open (long polling) when the portal has nothing to send on it except an acknowledgement. Default: 25000 |
 
-## What to know
+## Notes
 
-- The token goes to `url` and to no other address, so a `link` that somebody else wrote cannot be handed it. A second portal that takes a token gets an ether of its own, with that portal's address as its `url`.
-- A redirect is never followed: every request is made with `redirect: "error"`, so an address that answers with one fails the request, and the frame is lost as with any other failure. A frame, and a token with it, reach the address they were sent to and no other.
-- A call's reply comes in the answer to its own request when the action ends within the answering side's `hold` and before that connection asks again. A reply that is said later, or a call back from the host, goes out at once in the answer to the request held for that connection at the time, and waits for the next request when none is held.
-- The asking side asks once every `again` milliseconds for each connection, with something new or not, but leaves alone a connection whose entries are all confirmed while its newest request waits for its answer, for the asking side's `hold` at most. Each newer request of a connection lets the one held for it go. So while `again` is below the answering side's `hold`, each connection has a request held almost all the time. With both sides holding, a quiet connection costs about one request per hold, the shorter of the two sides' `hold`: one every 25 seconds or so at their defaults. With the asking side's `hold` at 0, it costs a request every `again` milliseconds. The clock keeps Node running until `portal.close()`.
-- A request that never answers, such as one that something on the way keeps without answering it, leaves its connection unheard until the clock's first turn after the asking side's `hold`, 30 seconds when it is left out. What the portal said meanwhile comes in the answer to the request that the clock makes then.
-- A proxy between the two sides that cuts a request which stays quiet for longer than its own limit, often 30 or 60 seconds, makes a held request fail: the asking side takes it for a frame lost, and asks again on the clock. So the answering side's `hold` stays below that limit.
-- A page in a browser at another origin can ask only when the server allows that origin. The browser first asks with `OPTIONS`, the preflight, since every request carries `Content-Type: application/json`, and a token when there is one, and `handle` answers that `405`. Answering the preflight, and allowing the origin in the answers, is the server's own business, as are the largest body that it takes and how many requests it takes.
+- The token is sent to `url` and to no other address, so it never reaches a `link` that somebody else provided. A second portal that takes a token needs its own ether, with that portal's address as its `url`.
+- Redirects are never followed: every request is made with `redirect: "error"`, so an address that responds with a redirect fails the request, and the frame is lost as with any other failure. A frame, and a token with it, reach the address they were sent to and no other.
+- A call's reply arrives in the response to the call's own request when the action finishes within the server side's `hold` and before that connection sends another request. A reply sent later, or a call back from the host, goes out immediately in the response to the request held for that connection at that moment, and waits for the next request if none is held.
+- The client side polls. Every `again` milliseconds, the polling interval, it sends one request for each connection, whether or not it has anything new to send, but it skips a connection whose entries are all acknowledged while its newest request is still waiting for a response, for at most the client side's `hold`. Each newer request for a connection releases the request held for it. So while `again` is shorter than the server side's `hold`, each connection has a request held almost all the time. With a `hold` on both sides, an idle connection costs about one request per `hold` period, using the shorter of the two sides' values: about one every 25 seconds with the defaults. With the client side's `hold` at 0, it costs one request every `again` milliseconds. The polling timer keeps Node running until `portal.close()`.
+- If a request never gets a response, for example because something along the way holds it without responding, its connection receives nothing until the first timer tick after the client side's `hold`, which defaults to 30 seconds. Whatever the portal sent in the meantime arrives in the response to the request sent on that tick.
+- A proxy between the two sides that cuts off a request which stays idle for longer than its own limit, often 30 or 60 seconds, makes a held request fail: the client side treats it as a lost frame, and polls again on its timer. So keep the server side's `hold` below that limit.
+- A browser page from another origin can send requests only if the server allows that origin. Because every request carries `Content-Type: application/json`, and a token when there is one, the browser first sends a preflight request with `OPTIONS`, and `handle` responds to that with `405`. Responding to the preflight, and allowing the origin in the responses, is up to the server, as are the largest body that it accepts and how many requests it accepts.
 
 ## Files
 
-| File | What it is |
+| File | Description |
 | --- | --- |
 | `src/index.ts` | `createHttpClientEther`, `createHttpServerEther`, and their types |
-| `tests/http.ts` | The checks, with both sides in one process and the asking side's `fetch` handing each request to `handle`: what the requests and their answers are, a token, a link, the statuses that end a connection and those that lose a frame, `who`, a reply and a call back in the answer to a held request, an `allow` that throws, `close`, and what a quiet connection costs |
+| `tests/http.ts` | The tests, with both sides in one process and the client side's `fetch` passing each request to `handle`: the requests and their responses, a token, a link, the statuses that end a connection and those that lose a frame, `who`, a reply and a call back in the response to a held request, an `allow` that throws, `close`, and what an idle connection costs |
 
-## Check it
+## Testing
 
-The checks are run in the repository, after `pnpm install` at its root, which links the packages to each other by name. There a package that names another of the four gets its source, not its built `dist`: `--conditions=source` tells Node so.
+Run the tests in the repository, after `pnpm install` at its root, which links the packages to each other by name. There, a package that imports another of the four gets that package's source, not its built `dist`: `--conditions=source` tells Node to do so.
 
 From this folder:
 
@@ -143,4 +143,4 @@ From this folder:
 node --conditions=source tests/http.ts
 ```
 
-It prints its checks and ends with `PASS, n checks` or `FAIL, k of n checks`.
+It prints a line for each check and ends with `PASS, n checks` or `FAIL, k of n checks`.

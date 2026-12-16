@@ -1,18 +1,18 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// The two ethers of a medium of requests and answers, joined in one process: a portal over `createClientEther` asks,
-// and one over `createServerEther` answers, as a program and a server would over HTTP. Then the answering side alone,
-// driven by hand, then an answering side that holds a request, joined and by hand, and last an asking side with `hold`,
-// by hand and joined to an answering side that holds.
+// The two ethers of a request-response medium, connected in one process: a portal over `createClientEther` sends
+// requests, and one over `createServerEther` responds, as a client and a server would over HTTP. Then the server side
+// alone, driven by hand; then a server side that holds requests, connected and by hand; and last a client side with
+// `hold`, by hand and connected to a server side that holds requests.
 //
-// Each portal draws its numbers from a count of its own, so a frame is the same from run to run. How many frames a
-// clock adds may change.
+// Each portal draws its random numbers from its own counter, so a frame is the same from run to run. How many frames a
+// timer adds may vary.
 //
 //   FRAMES_OUT=frames.jsonl node tests/exchange.ts
 //
 // also appends every frame of an exchange to the file, one per line, as JSON text. The frames of the run over bytes,
-// and the frames that a check writes by hand, are not among them.
+// and the frames that a test writes by hand, are not included.
 
 import { cbor, createPortal, PortalError, type Actions } from "../../core/src/index.ts";
 import { check, codeOf, counting, drawn, finish, group, keep, tick, watch } from "../../core/tests/support/harness.ts";
@@ -27,17 +27,17 @@ declare const process: {
   on(event: "uncaughtException", listener: Uncaught): void;
 };
 
-/** A frame as JSON text, read back. */
+/** A frame parsed back from its JSON text. */
 type Entry = { index: number; call?: string; reply?: number; payload?: unknown };
 type Frame = { from: string; to: string; sync?: number; queue?: Entry[]; error?: { code: string; message?: string } };
 
-/** One exchange: the frame it asked with, and the frame it was answered with, when there was one. */
+/** One exchange: the frame sent in the request, and the frame in the response, if there was one. */
 type Exchange = { asked: string; answered?: string };
 
 const read = (data: unknown): Frame | undefined => (typeof data === "string" ? JSON.parse(data) : undefined);
 const same = (one: unknown, other: unknown): boolean => JSON.stringify(one) === JSON.stringify(other);
 
-/** Waits until `test` holds, for a second at most, and says whether it did. */
+/** Waits up to a second for `test` to return true, and returns whether it did. */
 const until = async (test: () => boolean): Promise<boolean> => {
   for (let waited = 0; waited < 200 && !test(); waited++) await tick(5);
   return test();
@@ -46,9 +46,9 @@ const until = async (test: () => boolean): Promise<boolean> => {
 /** How many timers keep Node running. */
 const timers = (): number => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
 
-/** A far side that exposes "sensor" over an answering ether, which holds a request for `hold` milliseconds when it is
- * given, and a portal near it over an asking ether, whose `hold` is `askingHold`. Each exchange between the two is kept
- * as it is asked, with its answer once that is back. The host counts from 40961. */
+/** A portal `far` that exposes "sensor" over a server ether, which holds a request for `hold` milliseconds when that is
+ * set, and a portal `near` connected to it over a client ether, whose `hold` is `askingHold`. Each exchange between the
+ * two is recorded when its request is sent, and its response is added once it is back. The host counts from 40961. */
 const joined = (options: { again?: number; hold?: number; askingHold?: number; actions?: Actions; random?: () => number } = {}) => {
   const answering = createServerEther<string>({ hold: options.hold });
   const far = createPortal({ ether: answering, extend: { random: () => 40960 } });
@@ -98,8 +98,8 @@ await group("enter, @describe, a call that ends at once, leave", async () => {
 });
 
 await group("the paradigm's exchange over HTTP", async () => {
-  // Its visitor, 3a1aa6e23fe54021, and its host, which counts from 40961. The core answers @describe with one {} for
-  // each action, where the paradigm's text shows more.
+  // The paradigm's visitor, 3a1aa6e23fe54021, and its host, which counts from 40961. The core replies to @describe with
+  // one {} for each action, whereas the paradigm's text shows more.
   const { near, exchanges } = joined({ random: drawn([0x3a1aa6e2, 0x3fe54021]) });
   const sensor = await near.open("sensor");
   await sensor.call("@describe");
@@ -120,7 +120,7 @@ await group("the paradigm's exchange over HTTP", async () => {
     { asked: `{${visitor},"sync":40963,"queue":[]}` },
     { asked: `{${visitor},"error":{"code":"gone","message":"left"}}` },
   ];
-  // `open` is kept a turn after the frame that confirms the reply to @enter has left, so that frame goes alone.
+  // `open` resolves a tick after the frame that acknowledges the reply to @enter has left, so that frame goes alone.
   const expected = [paradigm[0], { asked: `{${visitor},"sync":40961,"queue":[]}` }, ...paradigm.slice(1)];
   check(
     "the paradigm's five requests leave in its order, byte for byte, with one more after the first: the confirmation of the reply to @enter, alone",
@@ -158,7 +158,7 @@ await group("an action that ends later", async () => {
     came && later.value === "at last" && replied !== undefined && read(replied.asked)?.queue?.length === 0,
   );
   near.close();
-  await tick(5); // the request that leaves takes its 0 ms on the far side
+  await tick(5); // the request sent on leaving takes its 0 ms on the other side
   check("and not once the portal has closed", timers() === idle);
 });
 
@@ -184,7 +184,7 @@ await group("the far side calls what the visitor brought", async () => {
 await group("exchanges that fail", async () => {
   const answering = createServerEther<string>();
   const ran = new Map<string, number>();
-  /** Counts a run of an action, and gives what it comes to. */
+  /** Counts a run of an action, and returns its result. */
   const ranTo = (name: string, value: unknown): unknown => {
     ran.set(name, (ran.get(name) ?? 0) + 1);
     return value;
@@ -197,8 +197,8 @@ await group("exchanges that fail", async () => {
     },
     allow: () => true,
   });
-  // Every other exchange fails: one before the request reaches the far side, the next after the far side has taken
-  // it, so that its answer is lost.
+  // Every other exchange fails: one before the request reaches the other side, the next after the other side has
+  // processed it, so that its response is lost.
   let turns = 0;
   const failed = { asked: 0, answered: 0 };
   const asking = createClientEther<string>({
@@ -266,9 +266,9 @@ await group("an exchange that throws a PortalError", async () => {
 });
 
 await group("what the program's own code throws as an answer arrives", async () => {
-  // What is exposed is taken back, and the answer to the next call is the ended frame (rule 11). The visitor's onClose
-  // throws then. It throws a PortalError, which an exchange that failed would take for a far side that will not have
-  // this side.
+  // The name is unexposed, and the host responds to the next call with the ended frame (rule 11). The visitor's onClose
+  // then throws. It throws a PortalError, which, from a failed exchange, would mean that the other side rejects this
+  // side.
   const { far, near } = joined();
   const sensor = await near.open({
     id: "sensor",
@@ -277,7 +277,7 @@ await group("what the program's own code throws as an answer arrives", async () 
     },
   });
   await tick(5);
-  // For a while, what nobody catches is kept here, instead of failing a check.
+  // For a while, uncaught errors are collected here instead of failing a test.
   const harness = process.listeners("uncaughtException");
   const caught: unknown[] = [];
   process.removeAllListeners("uncaughtException");
@@ -330,10 +330,10 @@ await group("the answering side alone, driven by hand", async () => {
       },
     }),
   });
-  /** A frame of the visitor `from` to the sensor, as JSON text. */
+  /** A frame from the visitor `from` to the sensor, as JSON text. */
   const frame = (from: string, sync: number, queue: object[] = []): string => JSON.stringify({ from, to: "sensor", sync, queue });
   const enter = (from: string): string => frame(from, 0, [{ index: 1, call: "@enter" }]);
-  /** Hands a frame to the answering side, and reads back what it answers. */
+  /** Passes a frame to the server side, and parses its response. */
   const ask = async (data: string, who?: unknown): Promise<Frame | undefined> => {
     const answer = await answering.exchange({ data, who });
     return read(answer === undefined ? undefined : keep(answer));
@@ -373,7 +373,7 @@ await group("after portal.close() on the asking side", async () => {
   const answering = createServerEther<string>();
   createPortal({ ether: answering, extend: { random: () => 40960 } }).expose({ id: "sensor", actions: { read: () => 21 }, allow: () => true });
   let asked = 0;
-  let slow = 0; // milliseconds that an answer takes to come back
+  let slow = 0; // milliseconds that a response takes to come back
   const asking = createClientEther<string>({
     again: 5,
     exchange: async ({ data }) => {
@@ -403,7 +403,7 @@ await group("after portal.close() on the asking side", async () => {
   near.close();
   const closing = arrived.length;
   const again = await near.open("sensor");
-  await tick(30); // every answer to a request made before close() is back by now
+  await tick(30); // every response to a request made before close() is back by now
   const stale = arrived.slice(closing).filter((data) => read(data)?.to === first);
   check(
     "an answer to a request made before close() is dropped, also when the portal is used again meanwhile",
@@ -438,8 +438,8 @@ await group("over bytes", async () => {
 });
 
 await group("an answering side that holds a request", async () => {
-  // Joined, with a hold of 300 milliseconds. The clock asks once a minute, so that every request here is one that a
-  // frame of a call made. A call that is not answered within a second gives up, so that a check fails and goes on.
+  // Connected, with a hold of 300 milliseconds. The polling timer fires once a minute, so that every request here is
+  // sent for a call's frame. A call with no reply within a second gives up, so that a test fails and the run goes on.
   const later = { later: () => new Promise((done) => setTimeout(done, 30, "at last")) };
   const holding = joined({ hold: 300, actions: later });
   const sensor = await holding.near.open("sensor");
@@ -498,10 +498,10 @@ await group("an answering side that holds a request", async () => {
   await tick(5);
   for (const pair of [holding, calling, today]) pair.far.close();
 
-  // By hand: the answering side alone, handed a visitor's frames as requests.
+  // By hand: the server side alone, given a visitor's frames as requests.
   const answering = createServerEther<string>({ hold: 300 });
   const far = createPortal({ ether: answering, extend: { random: () => 40960 } });
-  /** Exposes the sensor, whose allow throws at a call of "boom". */
+  /** Exposes the sensor, whose allow throws on a call to "boom". */
   const expose = (): void =>
     far.expose({
       id: "sensor",
@@ -512,11 +512,11 @@ await group("an answering side that holds a request", async () => {
       },
     });
   expose();
-  /** A frame of the visitor `from` to the sensor, as JSON text. */
+  /** A frame from the visitor `from` to the sensor, as JSON text. */
   const frame = (from: string, sync: number, queue: object[] = []): string => JSON.stringify({ from, to: "sensor", sync, queue });
-  /** Hands a frame to the answering side as one request, and watches its answer. */
+  /** Passes a frame to the server side as one request, and watches its response. */
   const ask = (data: string) => watch(answering.exchange({ data, who: "somebody" }));
-  /** Enters as `from`. The answer carries the reply to @enter, so it is not held. */
+  /** Enters as `from`. The response carries the reply to @enter, so it is not held. */
   const enter = (from: string) => answering.exchange({ data: frame(from, 0, [{ index: 1, call: "@enter" }]), who: "somebody" });
 
   await enter("a1");
@@ -583,10 +583,10 @@ await group("an answering side that holds a request", async () => {
 });
 
 await group("an asking side with hold, driven by hand", async () => {
-  // The clock turns every 20 milliseconds, and leaves a connection alone for 300 at most. Each request waits until the
-  // check answers it, with a frame of the sensor written by hand or with nothing, or fails it. Every visitor enters
-  // over the one link that open gives when it is given none.
-  /** A request, open until the check answers it or fails it: the frame it carried, and when it left. */
+  // The timer ticks every 20 milliseconds, and skips a connection for at most 300. Each request waits until the test
+  // responds to it, with a hand-written frame from the sensor or with nothing, or fails it. Every visitor enters over
+  // the same link: the one that open uses when it is given none.
+  /** A request, pending until the test responds to it or fails it: the frame it carried, and when it was sent. */
   type Open = { asked?: Frame; at: number; answer(data?: string): void; fail(): void };
   const requests: Open[] = [];
   const idle = timers();
@@ -599,12 +599,12 @@ await group("an asking side with hold, driven by hand", async () => {
       }),
   });
   const near = createPortal({ ether: asking, extend: { random: counting() } });
-  /** The requests of the visitor `mine`, from the `from`th on. */
+  /** The requests of the visitor `mine`, from index `from` on. */
   const of = (mine: string, from: number): Open[] => requests.slice(from).filter((one) => one.asked?.from === mine);
-  /** A frame of the sensor to the visitor `mine`, as JSON text. */
+  /** A frame from the sensor to the visitor `mine`, as JSON text. */
   const frame = (mine: string, sync: number, queue: Entry[] = []): string => JSON.stringify({ from: "sensor", to: mine, sync, queue });
-  /** Enters as a new visitor, and answers its request of @enter with the reply to it. Gives the visitor's id and the
-   * host's side, once the visitor's confirmation of that reply, its newest request, has left. */
+  /** Enters as a new visitor, and responds to its @enter request with the reply to it. Returns the visitor's id and the
+   * host's side, once the visitor's acknowledgement of that reply, its newest request, has been sent. */
   const enter = async () => {
     const from = requests.length;
     const opening = near.open("sensor");
@@ -689,8 +689,8 @@ await group("an asking side with hold, driven by hand", async () => {
 });
 
 await group("an asking side with hold, joined to an answering side that holds", async () => {
-  // The answering side holds a request for 200 milliseconds. The asking side's clock turns every 10, and leaves a
-  // connection alone for 300 at most.
+  // The server side holds a request for 200 milliseconds. The client side's timer ticks every 10, and skips a
+  // connection for at most 300.
   let ended = 0;
   const later = (): Promise<unknown> =>
     new Promise((done) =>

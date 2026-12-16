@@ -1,16 +1,16 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// The portals core over HTTP, both sides in one process: the asking side's `fetch` makes a `Request` and hands it to
-// the answering side's `handle`, and nothing listens on a port. A stand-in `fetch` of a check's own answers the
-// statuses that the check needs.
+// The portals core over HTTP, both sides in one process: the client side's `fetch` creates a `Request` and passes it
+// to the server side's `handle`, and nothing listens on a port. A test that needs particular statuses has its own stub
+// `fetch` that returns them.
 //
-// Each portal draws its numbers from a count of its own, so a frame is the same from run to run. How many frames a
-// clock adds may change.
+// Each portal draws its random numbers from its own counter, so a frame is the same from run to run. How many frames a
+// timer adds may vary.
 //
 //   FRAMES_OUT=frames.jsonl node tests/http.ts
 //
-// also appends every frame that went between two joined sides to the file, one per line.
+// also appends every frame sent between two connected sides to the file, one per line.
 
 import { createPortal, type Actions, type Caller } from "../../core/src/index.ts";
 import { check, codeOf, counting, finish, group, keep, tick, watch } from "../../core/tests/support/harness.ts";
@@ -24,19 +24,20 @@ declare const process: {
   on(event: "uncaughtException", listener: Uncaught): void;
 };
 
-/** A frame as JSON text, read back. */
+/** A frame parsed back from its JSON text. */
 type Entry = { index: number; call?: string; reply?: number; payload?: unknown };
 type Frame = { from: string; to: string; sync?: number; queue?: Entry[]; error?: { code: string; message?: string } };
 
-/** One request as it was made, who it was handed to `handle` as, and its response once that is back. */
+/** One request as it was made, the sender's identity that it was passed to `handle` with, and its response once that
+ * is back. */
 type Kept = { method: string; url: string; redirect: string; headers: Headers; who: unknown; body?: string; response?: { status: number; type: string | null; body: string } };
 
-/** The portal's address in these checks. */
+/** The portal's address in these tests. */
 const ADDRESS = "https://portal.example/sensor";
 
 const read = (text: string | undefined): Frame | undefined => (text ? JSON.parse(text) : undefined);
 
-/** Waits until `test` holds, for a second at most, and says whether it did. */
+/** Waits up to a second for `test` to return true, and returns whether it did. */
 const until = async (test: () => boolean): Promise<boolean> => {
   for (let waited = 0; waited < 200 && !test(); waited++) await tick(5);
   return test();
@@ -45,10 +46,11 @@ const until = async (test: () => boolean): Promise<boolean> => {
 /** How many timers keep Node running. */
 const timers = (): number => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
 
-/** A far side that exposes "sensor" over the answering ether, and a portal near it over the asking ether, whose `fetch`
- * makes a `Request` and hands it to `handle` as `side.who`. Every request is kept as it was made, with its response
- * once that is back. The host counts from 40961, and the clock asks once a minute unless `again` says otherwise. `hold`
- * is the answering side's, and `askingHold` the asking side's. */
+/** A portal `far` that exposes "sensor" over the server ether, and a portal `near` connected to it over the client
+ * ether, whose `fetch` creates a `Request` and passes it to `handle` with `side.who` as the sender's identity. Every
+ * request is recorded as it was made, with its response once that is back. The host counts from 40961, and the timer
+ * polls once a minute unless `again` sets another interval. `hold` is the server side's, and `askingHold` the client
+ * side's. */
 const joined = (
   options: {
     hold?: number;
@@ -196,8 +198,8 @@ await group("a request that fails", async () => {
     },
     allow: () => true,
   });
-  // The first two requests that carry the call fail before they reach the far side: one is answered 500, and one gets
-  // no response at all.
+  // The first two requests that carry the call fail before they reach the other side: one gets a 500, and one gets no
+  // response at all.
   const failures = ["500", "no response"];
   const failed: string[] = [];
   const near = createPortal({
@@ -303,7 +305,7 @@ await group("a call back", async () => {
 });
 
 await group("an allow that throws", async () => {
-  // For a while, what nobody catches is kept here, instead of failing a check.
+  // For a while, uncaught errors are collected here instead of failing a test.
   const harness = process.listeners("uncaughtException");
   const caught: unknown[] = [];
   process.removeAllListeners("uncaughtException");
@@ -343,7 +345,7 @@ await group("close on both sides", async () => {
 });
 
 await group("a quiet connection", async () => {
-  // The answering side holds a request for 200 milliseconds, and the clock turns every 10.
+  // The server side holds a request for 200 milliseconds, and the timer ticks every 10.
   const holding = joined({ hold: 200, again: 10 });
   await holding.near.open("sensor");
   await tick(20);

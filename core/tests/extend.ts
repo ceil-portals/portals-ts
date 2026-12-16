@@ -1,8 +1,8 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// `extend`: a member replaced, a member wrapped, a member added, the state looked into and replaced by one of the
-// program's own, and a portal driven by hand.
+// `extend`: a member replaced, a member wrapped, a member added, the state inspected and replaced by a custom one,
+// and a portal driven manually.
 //
 //   FRAMES_OUT=frames.jsonl node tests/extend.ts
 //
@@ -124,8 +124,7 @@ await group("a new member", async () => {
   );
 });
 
-/** A state of the program's own: two Maps that count how often a record is looked up, and how often one is put or
- * taken out. */
+/** A custom state: two Maps that count how often a record is looked up, and how often one is added or removed. */
 const ownState = () => {
   const used = { reads: 0, writes: 0 };
   class Counted<Value> extends Map<string, Value> {
@@ -176,8 +175,8 @@ await group("a state of the program's own", async () => {
   );
 });
 
-/** Two ends whose medium has to be asked: a frame waits in the other end's box until that end polls. Each end brings
- * `poll`, a member of its own that the core knows nothing of. */
+/** Two ends whose medium must be polled: a frame waits in the other end's box until that end polls. Each end adds
+ * `poll`, its own member that the core knows nothing about. */
 const boxes = () => {
   const waiting: { [end: string]: string[] } = { home: [], away: [] };
   const end = (mine: string, theirs: string): Ether<string> & { poll(payload: unknown, portal: Portal): void } => ({
@@ -192,7 +191,8 @@ const boxes = () => {
 
 await group("by hand", async () => {
   const ether = boxes();
-  /** A portal that sends nothing by itself: what `soon` is given waits until `turn` runs it, after the ether's `poll`. */
+  /** A portal that never sends on its own: what `soon` receives waits until `turn` runs it, after the ether's
+   * `poll`. */
   const byHand = (end: Ether<string>, from: number) => {
     const due: (() => void)[] = [];
     const portal = createPortal({ ether: end, extend: { soon: (run) => void due.push(run), random: counting(from) } }) as Portal & { poll(): void };

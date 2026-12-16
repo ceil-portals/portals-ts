@@ -1,14 +1,14 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// Every check of the packages, one line each: each file of checks in a package's `tests`, then its example.
+// Runs the tests of the packages and prints one line per file: each test file in a package's `tests`, then its example.
 //
-//   node check.mjs            the checks of every package
-//   node check.mjs core env   the checks of the packages named
+//   node check.mjs            the tests of every package
+//   node check.mjs core env   the tests of the named packages
 //
-// A file of checks is a program: it prints its checks and ends with `PASS, n checks` or `FAIL, k of n checks`.
-// A file named `types.ts` is not run: the compiler checks it (`pnpm typecheck`). What a file that failed printed
-// comes under its line. Ends with 1 when anything failed.
+// Each test file is a program: it prints a line for each check and ends with `PASS, n checks` or `FAIL, k of n checks`.
+// A file named `types.ts` is not run, because the compiler checks it (`pnpm typecheck`). The output of a file that
+// failed is printed under its line. Exits with code 1 if anything failed.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
@@ -20,10 +20,10 @@ const packages = readdirSync(root).filter((name) => existsSync(join(root, name, 
 const named = process.argv.slice(2);
 let failed = 0;
 
-// A file runs in its package's folder, so a relative `PARADIGM` is made whole here, from the folder this was started in.
+// A file runs in its package's folder, so a relative `PARADIGM` is resolved here against the working directory.
 if (process.env.PARADIGM) process.env.PARADIGM = resolve(process.env.PARADIGM);
 
-// A file is started with `--conditions=source`: a package that names another of the four then gets its source, the
+// Each file is started with `--conditions=source`, so a package that imports another of the four gets its source, the
 // `source` entry of `exports` in its package.json. A program outside the repository gets the built `dist`.
 const run = (folder, file) => {
   const ran = spawnSync(process.execPath, ["--conditions=source", file], { cwd: join(root, folder), encoding: "utf8" });

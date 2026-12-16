@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // The three packagers that come with the core, each reached through a portal's `pack` and `unpack`: a frame that is
-// packed and unpacked comes back, what `unpack` gives for data that is no frame, and what a portal does with it. Then
-// two portals end to end over bytes. tests/cbor.ts checks `cbor` against the bytes of the portals library in C.
+// packed and unpacked comes back, what `unpack` returns for data that is not a frame, and what a portal does with it.
+// Then two portals end to end over bytes. tests/cbor.ts tests `cbor` against the bytes of the portals library in C.
 //
 //   FRAMES_OUT=frames.jsonl node tests/packagers.ts
 //
@@ -31,10 +31,10 @@ const frame = {
 };
 const ended = { from: "sensor", to: VISITOR, error: { code: "gone" as const, message: "left" } };
 const beginning = { from: VISITOR, to: "sensor", sync: 0, queue: [{ index: 1, call: "@enter" }] };
-/** What the sensor answers to `beginning`, as JSON text. */
+/** What the sensor replies to `beginning`, as JSON text. */
 const letIn = JSON.stringify({ from: "sensor", to: VISITOR, sync: 1, queue: [{ index: 40961, reply: 1 }] });
 
-/** A portal with one packager, whose ether is the check: what it sends waits in `sent`, as JSON text. It is the host
+/** A portal with one packager, whose ether is the test: what it sends waits in `sent`, as JSON text. It is the host
  * "sensor", which counts from 40961. */
 const sensorOver = <Data>(packager: Packager<Data>, text: (data: Data, portal: Portal) => string) => {
   const sent: string[] = [];
@@ -49,7 +49,7 @@ const kinds: { name: string; portal: Portal; sent: string[]; data: (text: string
   { name: "json", ...sensorOver(json, (text) => text), data: (text) => text, broken: [] },
   { name: "jsonBytes", ...sensorOver(jsonBytes, (bytes) => decoder.decode(bytes)), data: (text) => encoder.encode(text), broken: [new Uint8Array([0x7b, 0xff, 0x7d])] },
 ];
-/** `cbor`, whose frames are kept as the JSON text of what it unpacks. */
+/** `cbor`, whose frames are recorded as the JSON text of what it unpacks. */
 const binary = { name: "cbor", ...sensorOver(cbor, (bytes, portal) => JSON.stringify(portal.unpack(bytes))) };
 
 for (const { name, portal } of [...kinds, binary]) {
@@ -79,7 +79,7 @@ for (const { name, portal, sent, data, broken } of kinds) {
       portal.unpack(data("null")) === null && same(portal.unpack(data("[1,2]")), [1, 2]) && portal.unpack(data("7")) === 7 && portal.unpack(data('"text"')) === "text",
     );
 
-    // What a portal does with each of them, and with objects that are no frame.
+    // What a portal does with each of them, and with objects that are not frames.
     const noFrame = ["null", JSON.stringify([beginning]), "7", '"text"', "{}", JSON.stringify({ ...beginning, from: 7 }), '{"from":"a","to":"sensor","__proto__":{"sync":0,"queue":[{"index":1,"call":"@enter"}]}}'];
     for (const one of [...notJson, ...noFrame.map(data)]) portal.receive({ data: one });
     await tick();
@@ -96,16 +96,16 @@ for (const { name, portal, sent, data, broken } of kinds) {
 await group("cbor", async () => {
   const { portal, sent } = binary;
   const begins = portal.pack(beginning) as Uint8Array;
-  /** The bytes of `beginning` with one byte put in place of the one at `at`. */
+  /** The bytes of `beginning`, with the byte at `at` replaced by `byte`. */
   const patched = (at: number, byte: number): Uint8Array => begins.map((was, place) => (place === at ? byte : was));
   const noFrame: unknown[] = [
     new Uint8Array(),
-    ...[[0xf6], [0x00], [0xa0], [0x61, 0x61]].map((bytes) => new Uint8Array(bytes)), // null, a number, a map, a text
+    ...[[0xf6], [0x00], [0xa0], [0x61, 0x61]].map((bytes) => new Uint8Array(bytes)), // null, a number, a map, a string
     patched(1, 1), // [1, ...]: the single call of version 0
     patched(1, 7), // another first item
-    patched(0, 0x82), // a list of two items
-    patched(0, 0x9f), // a list that does not state its length
-    patched(2, 0x50), // a `from` that is bytes, not text
+    patched(0, 0x82), // an array of two items
+    patched(0, 0x9f), // an indefinite-length array
+    patched(2, 0x50), // a `from` that is bytes, not a string
     new Uint8Array([0x85, 0x1b, 0, 0, 0, 0, 0, 0, 0, 0, ...begins.subarray(2)]), // a first item of 9 bytes
     begins.subarray(0, 19), // cut short before its `to`
     "not bytes",
@@ -115,7 +115,7 @@ await group("cbor", async () => {
     noFrame.every((one) => portal.unpack(one) === undefined),
   );
 
-  // What a portal does with each of them, and with frames whose ids are not ids.
+  // What a portal does with each of them, and with frames whose ids are not valid ids.
   const noIds = [portal.pack({ ...beginning, from: "" }), portal.pack({ ...beginning, from: "x".repeat(37) })];
   for (const one of [...noFrame, ...noIds]) portal.receive({ data: one });
   await tick();
@@ -149,16 +149,17 @@ await group("end to end", async () => {
   }
 });
 
-// The door checks at compile time that an ether carries what the packager gives. These lines are checked, never run.
+// The entry point checks at compile time that an ether carries what the packager returns. These lines are type-checked,
+// never run.
 export const refused = (text: Ether<string>, bytes: Ether<Uint8Array>): void => {
   createPortal({ ether: text });
   createPortal({ ether: bytes, packager: jsonBytes });
   createPortal({ ether: bytes, packager: cbor });
-  // @ts-expect-error an ether that carries text cannot take the bytes of `jsonBytes`
+  // @ts-expect-error an ether that carries strings cannot carry the bytes of `jsonBytes`
   createPortal({ ether: text, packager: jsonBytes });
-  // @ts-expect-error an ether that carries text cannot take the bytes of `cbor`
+  // @ts-expect-error an ether that carries strings cannot carry the bytes of `cbor`
   createPortal({ ether: text, packager: cbor });
-  // @ts-expect-error with no packager the data is the text of `json`, and this ether carries bytes
+  // @ts-expect-error with no packager the data is `json` text, and this ether carries bytes
   createPortal({ ether: bytes });
 };
 

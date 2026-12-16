@@ -8,7 +8,7 @@
 import { createPortal } from "./src/index.ts";
 import { createLocalEther } from "../ether/src/index.ts";
 
-// Two ends of one medium. Over a real medium, each program has an ether of its own.
+// Two ends of one medium. Over a real medium, each program has its own ether.
 const ether = createLocalEther();
 
 // One program exposes actions under a name.
@@ -22,7 +22,7 @@ home.expose({
   allow: () => true,
 });
 
-// Another enters it, and calls its actions.
+// Another program enters the name and calls its actions.
 const portal = createPortal({ ether: ether.peer({ who: "alice" }) });
 const sensor = await portal.open("sensor");
 const { celsius } = await sensor.call("read");

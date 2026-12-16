@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // A thermostat, an env, and another program that enters it: in one process, over a local
-// ether. It prints what each call came to, and ends by itself.
+// ether. It prints the result of each call, and then exits on its own.
 //
 //   node example.ts
 
@@ -17,7 +17,7 @@ const properties = {
 
   target: createNumber({
     value: 21, unit: "°C", writable: true, description: "the temperature it heads for",
-    // optional: runs when someone sets it, before the env keeps the value. Throwing refuses it.
+    // optional: runs when someone sets it, before the env stores the value. Throwing rejects the value.
     set: (degrees) => {
       const { low, high } = thermostat.store.limits;
       if (degrees < low || degrees > high) throw new Error("outside the limits");
@@ -33,7 +33,7 @@ const properties = {
 
   uptime: createNumber({
     unit: "s", description: "seconds since it started",
-    get: () => Math.floor(performance.now() / 1000),   // optional: asked each time it is read
+    get: () => Math.floor(performance.now() / 1000),   // optional: called each time it is read
   }),
 
   nudge: createFunction({
@@ -52,7 +52,7 @@ const ether = createLocalEther();
 const home = createPortal({ ether });
 home.expose({ ...thermostat, allow: () => true });
 
-// The program's own code reads and changes what the env keeps.
+// This program's own code reads and changes what the env stores.
 const timer = setInterval(() => {
   const { celsius, target } = thermostat.store;
   if (celsius !== target) thermostat.store.celsius += celsius < target ? 1 : -1;
@@ -60,14 +60,14 @@ const timer = setInterval(() => {
 
 // ── another program enters it ──
 
-// `typeof properties` gives it the env's names and types. A program of its own imports them as a type alone.
+// `typeof properties` gives it the env's names and types. A separate program imports them with a type-only import.
 const visitor = createPortal({ ether: ether.peer() });
 const remote = envFromActions<typeof properties>(await visitor.open("thermostat"));
 
 console.log(JSON.stringify(await remote.schema()));  // what the env holds: every property, its type, unit, description
 console.log(JSON.stringify(await remote.get()));     // {"celsius":18,"target":21,"name":"hall","limits":{"low":5,"high":30},"uptime":0}
 console.log(await remote.get(["limits", "high"]));   // 30
-console.log(await remote.proxy.target.set(25));      // undefined: kept, after `set` let it through
+console.log(await remote.proxy.target.set(25));      // undefined: stored, after `set` accepted it
 console.log(await remote.proxy.target.set(99).catch((error: PortalError) => `rejects: ${error.code}, "${error.message}"`)); // rejects: failed, "outside the limits"
 console.log(await remote.proxy.nudge.call(2));       // 27
 
