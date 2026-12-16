@@ -1,6 +1,6 @@
 {
   "name": "@ceil-portals/core",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "The portals core: lets one compute environment call the named actions of another.",
   "license": "MIT",
   "repository": {
