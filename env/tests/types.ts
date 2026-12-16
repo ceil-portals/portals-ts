@@ -79,6 +79,11 @@ createFunction({ input: { reset: createFunction({ call: () => {} }) }, call: () 
 createFunction({ output: { low: createNumber() }, call: () => ({ low: 1 }) });
 // @ts-expect-error a function has no `writable`
 createFunction({ writable: true, call: () => {} });
+// `call` receives the caller second, with the types of the portals core.
+createFunction({ call: (_input, caller) => void (caller.connection satisfies string) });
+createFunction({ input: createNumber(), output: createNumber(), call: (degrees, caller) => degrees + caller.connection.length });
+// @ts-expect-error the second argument of `call` is the caller, not a number
+createFunction({ call: (_input: undefined, caller: number) => {} });
 
 // ── the actions, called by the application directly ──
 

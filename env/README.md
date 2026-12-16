@@ -4,7 +4,7 @@ An env holds named properties: values that are read and set, functions that are 
 
 It implements the type `env` the same way as the C env library: the same four actions, the same payloads and the same error codes. It also has a fifth action, `observe`, which the C env library does not have. The schema is the same too, with four additions: the types `any` and `array`, custom types, and numbers that are not integers or do not fit in 32 bits. A program that can use an env built with the C env library can use this one if the env uses none of these additions.
 
-The package ships compiled JavaScript with type declarations, as an ES module. TypeScript resolves the types when your project's `moduleResolution` is `node16`, `nodenext` or `bundler`. A project that sets `module: commonjs` without setting `moduleResolution` does not find them. In the repository, the source files are TypeScript, which Node 22.18 or later runs directly. From the portals core, `@ceil-portals/core`, the package uses only `PortalError`, and the types `Portal` and `OpenOptions` for `openEnv`. It has no other dependencies.
+The package ships compiled JavaScript with type declarations, as an ES module. TypeScript resolves the types when your project's `moduleResolution` is `node16`, `nodenext` or `bundler`. A project that sets `module: commonjs` without setting `moduleResolution` does not find them. In the repository, the source files are TypeScript, which Node 22.18 or later runs directly. From the portals core, `@ceil-portals/core`, the package uses only `PortalError`, the type `Caller`, and the types `Portal` and `OpenOptions` for `openEnv`. It has no other dependencies.
 
 The package is on npm. Install it together with the portals core:
 
@@ -226,11 +226,17 @@ A stored array, or a stored value of the type `any`, is the env's own list or re
 
 A function has `call`, and `input` declares what it takes:
 
-- No `input`: `call` is called with no argument, and any payload that was sent is ignored.
-- One value factory, such as `input: createNumber({ unit: "°C" })`: `call` receives one value of its type. The payload must be that one value. With `createAny` it may be anything, or absent: `call` receives the payload unchanged, and no argument when the call sent no payload. `createCustom` is treated as `createAny` is. With `createArray` it must be a list in which every element matches the array's `of`, both here and among values by name.
+- No `input`: `call` receives `undefined` as its input, and any payload that was sent is ignored.
+- One value factory, such as `input: createNumber({ unit: "°C" })`: `call` receives one value of its type. The payload must be that one value. With `createAny` it may be anything, or absent: `call` receives the payload unchanged, and `undefined` when the call sent no payload. `createCustom` is treated as `createAny` is. With `createArray` it must be a list in which every element matches the array's `of`, both here and among values by name.
 - An object of value factories, such as `input: { celsius: createNumber(), label: createString() }`: `call` receives one object with those names. The payload must be an object with each of the names exactly once and nothing else, each with a value of its type, in any order.
 
 A payload that does not match is rejected with `failed` and the message "the payload does not match the expected type", and `call` does not run.
+
+`call` receives the caller as its second argument, after the input: `call: (input, caller) => …`. The caller is the other side of the connection, as the portals core passes it to an action: `caller.who` is the sender's identity, as reported by the ether, `caller.connection` is the connection's id, and `caller.call` calls the visitor back. A function with no `input` receives `undefined` first:
+
+```ts
+greet: createFunction({ output: createString(), call: (_input, caller): string => `hello, ${caller.who}` }),
+```
 
 The return value of `call` is the result, of the type of `output`. With no `output`, the call has no result, and the return value is ignored. With `createAny` as `output`, the return value is the result as it is, and when `call` returns nothing, the call has no result. An error that `call` throws is handled like one from `set`: `failed` with the message, or the code of a thrown `PortalError`. A code that is not one of `denied`, `unknown`, `failed`, `gone` and `timeout` becomes `failed`.
 
@@ -436,7 +442,9 @@ home.close();
 
 ## Using the env without a portal
 
-The five actions are plain functions in `env.actions`, and need no portal. `observe` takes a second argument, the caller, as the portals core passes it to an action: anything with a `connection` and a `call`, which the env calls with `"changed"` and the path:
+The five actions are plain functions in `env.actions`, and need no portal. `observe` takes a second argument, the caller, as the portals core passes it to an action: anything with a `connection` and a `call`, which the env calls with `"changed"` and the path. `call` takes the caller as an optional second argument, and passes it on to the function: a function that reads the caller needs one.
+
+For example:
 
 ```ts
 await thermostat.actions.schema();

@@ -23,8 +23,9 @@
 // Each action returns a promise. An error from the env itself is a `PortalError`: `unknown` when nothing is at the
 // path or the payload has the wrong form, `denied` when the action is not possible on what is there, `failed` when a
 // value or a payload is rejected. An error thrown by the application's `get`, `set` or `call` arrives unchanged.
+// A function receives its input and then the caller, as the portals core passes it to an action.
 
-import { PortalError, type OpenOptions, type Portal } from "@ceil-portals/core";
+import { PortalError, type Caller, type OpenOptions, type Portal } from "@ceil-portals/core";
 
 // ───────────────────────────────── types ─────────────────────────────────────
 
@@ -69,7 +70,8 @@ export type FunctionProperty<Taken extends unknown[] = [input?: unknown], Given 
   readonly description?: string;
   readonly input?: ValueProperty | ObjectProperty<Values>;
   readonly output?: ValueProperty;
-  /** Runs the function, with its argument when it has an input. */
+  /** Runs the function with what the other side passed. The env calls it with the input, or with `undefined` when
+   * there is none, and then with the caller. */
   call(...input: Taken): Given;
 };
 
@@ -108,8 +110,9 @@ export type EnvActions = {
   get(path: Path): Promise<unknown>;
   /** Sets the value at the path. */
   set(payload: readonly [path: Path, value: unknown]): Promise<void>;
-  /** Calls the function at the path, with the payload or with none, and returns its result. */
-  call(payload: readonly [path: Path, payload?: unknown]): Promise<unknown>;
+  /** Calls the function at the path, with the payload or with none, and returns its result. The function also
+   * receives `caller`: the caller that the portals core passes to an action. */
+  call(payload: readonly [path: Path, payload?: unknown], caller?: Caller): Promise<unknown>;
   /** From `[path]` on, calls the caller's `changed` with the path of each change at the path, above it or under it.
    * `[path, true]` stops it. */
   observe(payload: readonly [path: Path, stop?: boolean], caller: Observer): Promise<void>;
@@ -203,15 +206,18 @@ type Gives<Out> = Out extends ValueProperty<keyof Types, boolean, infer Value> ?
 const taken = (given: Input): ValueProperty | ObjectProperty<Values> => (typeof given.type === "string" ? (given as ValueProperty) : createObject(given as Values));
 
 /** A function. `input` declares what it takes, and `output` what it returns: if omitted, it takes or returns
- * nothing. */
+ * nothing. `call` receives the input, or `undefined` when the function takes none or the call sent no payload, and
+ * then the caller, as the portals core passes it to an action. */
 export const createFunction = <In extends Input | undefined = undefined, Out extends ValueProperty | undefined = undefined>(options: {
   description?: string;
   input?: In;
   output?: Out;
-  call: (...input: In extends Input ? [input: Takes<In>] : []) => Gives<Out>;
+  call: (input: In extends Input ? Takes<In> : undefined, caller: Caller) => Gives<Out>;
 }): FunctionProperty<In extends Input ? [input: Takes<In>] : [], Gives<Out>> => {
-  const { description, output, call } = options;
+  const { description, output } = options;
   const given: Input | undefined = options.input;
+  // The property's type shows what the other side passes. The env also passes the caller.
+  const call = options.call as unknown as FunctionProperty<In extends Input ? [input: Takes<In>] : [], Gives<Out>>["call"];
   return { type: "function", description, input: given === undefined ? undefined : taken(given), output, call };
 };
 
@@ -404,14 +410,16 @@ export const createEnv = <P extends Properties>(options: { id: string; descripti
     // A function with an input is run only with a payload that matches it. One whose input is `any` alone also accepts
     // no payload, and is then run with no argument. One with no input is run with no argument, and any payload that
     // was sent is ignored. With no output, its return value is ignored too.
-    call: async (payload: unknown) => {
+    call: async (payload: unknown, caller?: Caller) => {
       const found = Array.isArray(payload) && (payload.length === 1 || payload.length === 2) ? find(payload[0]) : undefined;
       if (!found) throw new PortalError("unknown");
       const { property } = found;
       if (property.type !== "function") throw new PortalError("denied"); // only a function can be called
       const given: unknown[] = payload as unknown[];
       if (property.input && !takes(property.input, given[1])) throw new PortalError("failed", "the payload does not match the expected type");
-      const gives = await (property.input && given.length === 2 ? property.call(given[1]) : property.call());
+      // The function receives its input, or `undefined` when it takes none or none was sent, and then the caller.
+      const run = property.call as (input: unknown, caller?: Caller) => unknown;
+      const gives = await run(property.input && given.length === 2 ? given[1] : undefined, caller);
       return property.output ? gives : undefined;
     },
 

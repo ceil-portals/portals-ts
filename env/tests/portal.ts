@@ -300,6 +300,39 @@ await group("observe: a visitor that left is forgotten at the next change, with 
   host.close();
 });
 
+await group("a function receives the caller: who the ether reports, the connection, and a way to call the visitor back", async () => {
+  const wire = createLocalEther();
+  const host = createPortal({ ether: wire });
+  const desk = createEnv({
+    id: "desk",
+    properties: {
+      who: createFunction({ output: createAny(), call: (_input, caller) => [caller.who, caller.connection] }),
+      greet: createFunction({ input: createString(), output: createString(), call: (name, caller): string => `${name}, from ${String(caller.who)}` }),
+      ring: createFunction({ output: createAny(), call: (_input, caller) => caller.call("ring", "the desk") }),
+    },
+  });
+  host.expose({ ...desk, allow: () => true });
+  const guest = createPortal({ ether: wire.peer({ who: "alice" }) });
+  const rung: unknown[] = []; // what the visitor's own action was called with
+  const side = await guest.open({
+    id: "desk",
+    actions: {
+      ring: (from: unknown) => {
+        rung.push(from);
+        return "rang";
+      },
+    },
+  });
+  const [who, connection] = (await side.call("call", [["who"]])) as [unknown, unknown];
+  check("`caller.who` is the sender's identity, as reported by the ether", who === "alice");
+  check("`caller.connection` is the connection's id", typeof connection === "string" && connection !== "");
+  check("a function with an input receives the input first and the caller second", (await side.call("call", [["greet"], "hello"])) === "hello, from alice");
+  check("`caller.call` calls the visitor back, and its result is the function's result", (await side.call("call", [["ring"]])) === "rang" && JSON.stringify(rung) === '["the desk"]');
+  side.close();
+  guest.close();
+  host.close();
+});
+
 remote.close();
 visitor.close();
 home.close();

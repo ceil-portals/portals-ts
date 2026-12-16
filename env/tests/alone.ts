@@ -6,7 +6,7 @@
 //
 //   node tests/alone.ts
 
-import { PortalError } from "../../core/src/index.ts";
+import { PortalError, type Caller } from "../../core/src/index.ts";
 import { check, finish, group, tick, watch } from "../../core/tests/support/harness.ts";
 import { createAny, createArray, createBoolean, createCustom, createEnv, createFunction, createNumber, createObject, createString, type Env, type EnvActions, type Path } from "../src/index.ts";
 import { ask, misfit } from "./support/ask.ts";
@@ -149,7 +149,7 @@ await group("the thermostat: store", async () => {
 
 let level = 3; // the application's own variable, behind `get`
 const pins: boolean[] = []; // what the `set` of led was called with
-let handed = -1; // how many arguments `defrost` was called with
+const handed: unknown[] = []; // the input that `defrost` was called with, call by call
 
 const lab = createEnv({
   id: "lab",
@@ -199,8 +199,8 @@ const lab = createEnv({
       },
     }),
     defrost: createFunction({
-      call: (...given: unknown[]) => {
-        handed = given.length;
+      call: (input: unknown) => {
+        handed.push(input);
         lab.store.freezer.celsius = 4;
       },
     }),
@@ -277,7 +277,7 @@ await group("the rules: call", async () => {
     ["call", [["stock"], null], misfit],
     ["call", [["stock"]], misfit],
     ["get", ["freezer"], '{"celsius":-21,"label":"cod"}'],
-    // a function that takes nothing is run with no argument, and returns nothing
+    // a function that takes nothing is run with no input, and returns nothing
     ["call", [["defrost"], 5], "nothing"],
     ["get", ["freezer", "celsius"], "4"],
     ["call", [["defrost"]], "nothing"],
@@ -289,7 +289,7 @@ await group("the rules: call", async () => {
     ["call", [["fail"], 1], "denied: locked by the owner"],
     ["call", [["fail"], 2], "timeout"],
   ]);
-  check("a function with no input is handed nothing, even when a payload came", handed === 0);
+  check("a function with no input is handed undefined as its input, even when a payload came", handed.length === 2 && handed.every((input) => input === undefined));
 });
 
 await group("the rules: store", async () => {
@@ -324,9 +324,9 @@ const loose = createEnv({
     echo: createFunction({
       input: createAny(),
       output: createAny(),
-      call: (...given: unknown[]) => {
-        echoed.push(given);
-        return given[0];
+      call: (payload: unknown) => {
+        echoed.push(payload === undefined ? [] : [payload]);
+        return payload;
       },
     }),
     pair: createFunction({ input: { name: createString(), extra: createAny() }, output: createAny(), call: ({ name, extra }) => [name, extra] }),
@@ -787,6 +787,26 @@ await group("changed: a path that leads to no property is a wrong argument", asy
     }
     check(`changed(${JSON.stringify(path)})  ->  ${expected}${came === expected ? "" : `, but it came to ${came}`}`, came === expected);
   }
+});
+
+await group("a function receives the caller: the second argument of the `call` action", async () => {
+  const seen: unknown[][] = []; // what each function was called with, call by call
+  const desk = createEnv({
+    id: "desk",
+    properties: {
+      plain: createFunction({ call: (...given: unknown[]) => void seen.push(given) }),
+      taking: createFunction({ input: createNumber(), call: (...given: unknown[]) => void seen.push(given) }),
+    },
+  });
+  const caller: Caller = { connection: "c1", who: "alice", call: (async () => undefined) as Caller["call"], close: () => {} };
+  await desk.actions.call([["plain"]], caller);
+  await desk.actions.call([["plain"], 7], caller);
+  await desk.actions.call([["taking"], 3], caller);
+  await desk.actions.call([["plain"]]);
+  check("with no input, it receives undefined and then the caller", seen[0].length === 2 && seen[0][0] === undefined && seen[0][1] === caller);
+  check("with no input, a payload that came is still ignored", seen[1].length === 2 && seen[1][0] === undefined && seen[1][1] === caller);
+  check("with an input, it receives the input and then the caller", seen[2].length === 2 && seen[2][0] === 3 && seen[2][1] === caller);
+  check("when the action is called with no caller, the function receives undefined for it", seen[3].length === 2 && seen[3][1] === undefined);
 });
 
 finish();
