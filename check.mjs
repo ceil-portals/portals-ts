@@ -3,8 +3,8 @@
 
 // Runs the tests of the packages and prints one line per file: each test file in a package's `tests`, then its example.
 //
-//   node check.mjs            the tests of every package
-//   node check.mjs core env   the tests of the named packages
+//   node check.mjs              the tests of every package
+//   node check.mjs core space   the tests of the named packages
 //
 // Each test file is a program: it prints a line for each check and ends with `PASS, n checks` or `FAIL, k of n checks`.
 // A file named `types.ts` is not run, because the compiler checks it (`pnpm typecheck`). The output of a file that
@@ -23,7 +23,7 @@ let failed = 0;
 // A file runs in its package's folder, so a relative `PARADIGM` is resolved here against the working directory.
 if (process.env.PARADIGM) process.env.PARADIGM = resolve(process.env.PARADIGM);
 
-// Each file is started with `--conditions=source`, so a package that imports another of the four gets its source, the
+// Each file is started with `--conditions=source`, so a package that imports another one gets its source, the
 // `source` entry of `exports` in its package.json. A program outside the repository gets the built `dist`.
 const run = (folder, file) => {
   const ran = spawnSync(process.execPath, ["--conditions=source", file], { cwd: join(root, folder), encoding: "utf8" });

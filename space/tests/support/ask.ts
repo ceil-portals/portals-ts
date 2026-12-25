@@ -1,7 +1,7 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// What the env tests share: a table of calls, run in order, each line one test of the call's result.
+// What the space tests share: a table of calls, run in order, each line one test of the call's result.
 
 import { PortalError } from "../../../core/src/index.ts";
 import { check } from "../../../core/tests/support/harness.ts";

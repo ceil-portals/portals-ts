@@ -1,7 +1,7 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// What every test file shares: `check` and `group`, the frames that portals sent, and the summary line.
+// What every test file shares: `check` and `group`, the frames that cores sent, and the summary line.
 
 import { PortalError } from "../../src/index.ts";
 
@@ -9,6 +9,7 @@ declare const process: {
   env: { [name: string]: string | undefined };
   getBuiltinModule(name: "node:fs"): { appendFileSync(path: string, text: string): void };
   exit(code: number): never;
+  exitCode?: number;
   on(event: "uncaughtException", listener: (error: unknown) => void): void;
 };
 
@@ -31,9 +32,13 @@ export const group = async (name: string, run: () => void | Promise<void>): Prom
 };
 
 // An uncaught error, thrown outside the code that a group awaits, also counts as a failed test, and the tests continue.
-process.on("uncaughtException", (error) => check(`not caught: ${error instanceof Error ? error.stack : String(error)}`, false));
+// The exit code is set here too: a file whose top-level code threw never reaches `finish`.
+process.on("uncaughtException", (error) => {
+  process.exitCode = 1;
+  check(`not caught: ${error instanceof Error ? error.stack : String(error)}`, false);
+});
 
-/** Records a frame that a portal sent, as JSON text, and passes it on. */
+/** Records a frame that a core sent, as JSON text, and passes it on. */
 export const keep = <Data>(data: Data): Data => {
   frames.push(typeof data === "string" ? data : decoder.decode(data as Uint8Array));
   return data;

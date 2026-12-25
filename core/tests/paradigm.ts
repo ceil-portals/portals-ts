@@ -12,9 +12,9 @@
 //   PARADIGM=/path/to/portals-paradigm node tests/paradigm.ts
 //   FRAMES_OUT=frames.jsonl node tests/paradigm.ts
 //
-// With FRAMES_OUT, it also appends every frame that a portal sent to the file, one per line, as JSON text.
+// With FRAMES_OUT, it also appends every frame that a core sent to the file, one per line, as JSON text.
 
-import { cbor, createPortal, json, type Ether, type Frame } from "../src/index.ts";
+import { cbor, createCore, json, type Ether, type Frame } from "../src/index.ts";
 import { check, finish, group, keep, tick } from "./support/harness.ts";
 
 declare const process: {
@@ -45,8 +45,8 @@ const same = (one: unknown, other: unknown): boolean => JSON.stringify(one) === 
 const hexOf = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const bytesOf = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 
-/** An ether that carries nothing, for a portal that only packs and unpacks. */
-const idle = <Data>(): Ether<Data> => ({ etherAttach: () => {}, etherSend: () => {} });
+/** An ether that carries nothing, for a core that only packs and unpacks. */
+const idle = <Data>(): Ether<Data> => ({ attach: () => {}, send: () => {} });
 
 /** What a reader reads from a frame: the keys that the rules name, in the order that `cbor` returns them. A key that
  * no rule names is ignored (rule 14), and the bytes have no place for it. */
@@ -57,12 +57,12 @@ const named = ({ from, to, sync, queue, error }: Plain): unknown => {
 };
 
 await group("valid", () => {
-  const text = createPortal({ ether: idle<string>(), packager: json });
-  const binary = createPortal({ ether: idle<Uint8Array>(), packager: cbor });
+  const text = createCore({ ether: idle<string>(), packager: json });
+  const binary = createCore({ ether: idle<Uint8Array>(), packager: cbor });
   for (const { name, frame, bytes } of valid) {
-    const written = hexOf(binary.pack(frame) as Uint8Array);
-    const read = binary.unpack(bytesOf(bytes));
-    const why = !same(text.unpack(JSON.stringify(frame)), frame)
+    const written = hexOf(binary["packager.pack"](frame) as Uint8Array);
+    const read = binary["packager.unpack"](bytesOf(bytes));
+    const why = !same(text["packager.unpack"](JSON.stringify(frame)), frame)
       ? "json does not take its text"
       : written !== bytes
         ? `cbor writes ${written}`
@@ -87,32 +87,32 @@ const isFrame = (value: unknown): boolean => {
   return typeof value === "object" && value !== null && !Array.isArray(value) && id((value as Plain).from) && id((value as Plain).to) && ("queue" in value) !== ("error" in value);
 };
 
-/** A portal that exposes "sensor" and "a1", the names that the invalid frames use, each entered by the other. Both
- * connections have opened and both sides are quiet. Each counts from 40961, as in the test cases. What the portal sends
+/** A core that exposes "sensor" and "a1", the names that the invalid frames use, each entered by the other. Both
+ * connections have opened and both sides are quiet. Each counts from 40961, as in the test cases. What the core sends
  * waits in `sent`, and `closed` has the code of each connection that ended. */
 const quiet = async () => {
   const sent: Plain[] = [];
   const closed: string[] = [];
-  const portal = createPortal({
-    ether: { etherAttach: () => {}, etherSend: ({ data }) => void sent.push(JSON.parse(keep(data))) },
+  const core = createCore({
+    ether: { attach: () => {}, send: ({ data }) => void sent.push(JSON.parse(keep(data))) },
     extend: { random: () => 40960 },
   });
-  for (const id of ["sensor", "a1"]) portal.expose({ id, actions: { read: () => 21 }, onClose: (_caller, error) => void closed.push(error.code), allow: () => true });
+  for (const id of ["sensor", "a1"]) core.expose({ id, actions: { read: () => 21 }, onClose: (_caller, error) => void closed.push(error.code), allow: () => true });
   for (const [from, to] of [["a1", "sensor"], ["sensor", "a1"]]) {
-    portal.receive({ data: JSON.stringify({ from, to, sync: 0, queue: [{ index: 1, call: "@enter" }] }), link: 1 });
-    portal.receive({ data: JSON.stringify({ from, to, sync: 40961, queue: [] }), link: 1 });
+    core["local.receive"]({ data: JSON.stringify({ from, to, sync: 0, queue: [{ index: 1, call: "@enter" }] }), link: 1 });
+    core["local.receive"]({ data: JSON.stringify({ from, to, sync: 40961, queue: [] }), link: 1 });
   }
   await tick();
   sent.splice(0);
-  return { portal, sent, closed };
+  return { core, sent, closed };
 };
 
 await group("invalid", async () => {
   for (const { name, frame } of invalid) {
-    const { portal, sent, closed } = await quiet();
-    const syncs = () => new Map([...portal.state().connections.values()].map(({ key, sync }) => [key, sync]));
+    const { core, sent, closed } = await quiet();
+    const syncs = () => new Map([...core.state().connections.values()].map(({ key, sync }) => [key, sync]));
     const before = syncs();
-    portal.receive({ data: JSON.stringify(frame), link: 1 });
+    core["local.receive"]({ data: JSON.stringify(frame), link: 1 });
     await tick();
     const after = syncs();
     // Accepted means that an entry of it was replied to, or that a sync moved. Each connection that went away ended
@@ -136,12 +136,12 @@ await group("invalid", async () => {
 await group("dropped", async () => {
   for (const { name, bytes } of dropped) {
     const sent: Uint8Array[] = [];
-    const portal = createPortal({ ether: { etherAttach: () => {}, etherSend: ({ data }) => void sent.push(data) }, packager: cbor });
-    portal.expose({ id: "sensor", actions: {}, allow: () => true });
-    // On an unshared link, a portal responds to every frame it does not drop, except the ended frame (rules 3, 11).
-    portal.receive({ data: bytesOf(bytes), link: 1 });
+    const core = createCore({ ether: { attach: () => {}, send: ({ data }) => void sent.push(data) }, packager: cbor });
+    core.expose({ id: "sensor", actions: {}, allow: () => true });
+    // On an unshared link, a core responds to every frame it does not drop, except the ended frame (rules 3, 11).
+    core["local.receive"]({ data: bytesOf(bytes), link: 1 });
     await tick();
-    check(`dropped: ${name}`, sent.length === 0 && portal.state().connections.size === 0);
+    check(`dropped: ${name}`, sent.length === 0 && core.state().connections.size === 0);
   }
 });
 

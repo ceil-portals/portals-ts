@@ -5,11 +5,33 @@
 // text as a string, and `jsonBytes` as its UTF-8 bytes.
 
 import type { Packager } from "../types.ts";
+import { isObject, LEVELS, UNREADABLE } from "../helpers.ts";
 
-/** Returns what JSON text holds, as plain data, or `undefined` if the text cannot be obtained or is not JSON. */
+/** An array or a map. */
+const isContainer = (value: unknown): value is object => typeof value === "object" && value !== null;
+
+/** Whether more than `LEVELS` arrays and maps are inside each other in a payload. This reads the payload one level at a
+ * time, down to the limit at most, so it does not recurse, and it reads no value twice. */
+const isTooDeep = (payload: unknown): boolean => {
+  let containers: object[] = isContainer(payload) ? [payload] : [];
+  for (let level = 1; level <= LEVELS && containers.length > 0; level++) {
+    const inner: object[] = [];
+    for (const one of containers) for (const value of Array.isArray(one) ? one : Object.values(one)) if (isContainer(value)) inner.push(value);
+    containers = inner;
+  }
+  return containers.length > 0;
+};
+
+/** An entry as the core reads it. A payload that is nested too deep is unreadable, as with `cbor`. */
+const entryOf = (entry: unknown): unknown => (isObject(entry) && isTooDeep(entry.payload) ? { ...entry, payload: UNREADABLE } : entry);
+
+/** Returns the frame that JSON text holds, as plain data, or `undefined` if the text cannot be obtained or is not
+ * JSON. */
 const parse = (text: () => string): unknown => {
   try {
-    return JSON.parse(text());
+    const frame: unknown = JSON.parse(text());
+    if (isObject(frame) && Array.isArray(frame.queue)) frame.queue = frame.queue.map(entryOf);
+    return frame;
   } catch {
     return undefined;
   }

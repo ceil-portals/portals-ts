@@ -1,6 +1,6 @@
 {
   "name": "@ceil-portals/http",
-  "version": "0.1.4",
+  "version": "0.2.0-beta.1",
   "description": "The portals core over HTTP: a client side that uses fetch, and a server side that handles requests.",
   "license": "MIT",
   "repository": {
@@ -28,12 +28,12 @@
     "access": "public"
   },
   "peerDependencies": {
-    "@ceil-portals/core": "^0.1.0",
-    "@ceil-portals/ether": "^0.1.0"
+    "@ceil-portals/core": "^0.2.0-beta.1",
+    "@ceil-portals/ether": "^0.2.0-beta.1"
   },
   "devDependencies": {
-    "@ceil-portals/core": "0.1.4",
-    "@ceil-portals/ether": "0.1.4",
+    "@ceil-portals/core": "0.2.0-beta.1",
+    "@ceil-portals/ether": "0.2.0-beta.1",
     "typescript": "^5.9.3"
   }
 }

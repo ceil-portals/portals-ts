@@ -21,13 +21,14 @@
 //   - a `sync` or a `queue` that cannot be read is `null`, and so is an entry whose index cannot be read;
 //   - an entry that cannot be read in full keeps its index, and the index it replies to if that was read, with
 //     `error: null` in place of the rest;
+//   - a payload whose wrapper was read, but not the value in it, is `UNREADABLE`;
 //   - in the ended frame, a code or a message that cannot be read is `null`;
 //   - a code that has no name, such as 0 in the ended frame, is returned as its number.
 //
 // Strings are UTF-8. An invalid UTF-8 byte is read as U+FFFD, and a string with a lone surrogate cannot be packed.
 
 import type { Entry, Failure, Frame, Packager } from "../types.ts";
-import { CODES, isNumber, isObject } from "../helpers.ts";
+import { CODES, isNumber, isObject, LEVELS, UNREADABLE } from "../helpers.ts";
 
 // The major types of the items that frames and payloads are made of, and the simple values among them.
 const UINT = 0, NEGATIVE = 1, BYTES = 2, TEXT = 3, LIST = 4, MAP = 5, SIMPLE = 7;
@@ -40,33 +41,56 @@ const decoder = new TextDecoder("utf-8", { ignoreBOM: true }); // keeps a string
 
 // ───────────────────────────────── pack ──────────────────────────────────────
 
-/** Writes the head of an item: its major type, and an integer in the fewest bytes that hold it. */
-const head = (out: number[], major: number, n: number): void => {
-  const [info, size] = n < 24 ? [n, 0] : n < 0x100 ? [24, 1] : n < 0x10000 ? [25, 2] : n < 0x100000000 ? [26, 4] : [27, 8];
-  out.push((major << 5) | info);
-  for (let at = size - 1; at >= 0; at--) out.push(Math.floor(n / 256 ** at) % 256);
+/** Bytes being written: the first `at` of `bytes`, which is replaced by a longer array when it is full. */
+type Writer = { bytes: Uint8Array; at: number };
+
+/** Makes room for `count` more bytes. The array at least doubles, so that many small items copy it only a few times. */
+const reserve = (out: Writer, count: number): void => {
+  if (out.at + count <= out.bytes.length) return;
+  const longer = new Uint8Array(Math.max(out.at + count, 2 * out.bytes.length));
+  longer.set(out.bytes);
+  out.bytes = longer;
 };
 
-/** Writes a string or bytes: the head with the length, then the bytes. */
-const put = (out: number[], major: number, bytes: ArrayLike<number>): void => {
+/** Writes the head of an item: its major type, and an integer in the fewest bytes that hold it. */
+const head = (out: Writer, major: number, n: number): void => {
+  const [info, size] = n < 24 ? [n, 0] : n < 0x100 ? [24, 1] : n < 0x10000 ? [25, 2] : n < 0x100000000 ? [26, 4] : [27, 8];
+  reserve(out, 1 + size);
+  out.bytes[out.at++] = (major << 5) | info;
+  for (let at = size - 1; at >= 0; at--) out.bytes[out.at++] = Math.floor(n / 256 ** at) % 256;
+};
+
+/** Writes a string or bytes: the head with the length, then the bytes. They are copied in one step, because a payload
+ * may be almost as long as a frame, and a side packs it again each time it resends it. */
+const put = (out: Writer, major: number, bytes: Uint8Array): void => {
   head(out, major, bytes.length);
-  for (let at = 0; at < bytes.length; at++) out.push(bytes[at]);
+  reserve(out, bytes.length);
+  out.bytes.set(bytes, out.at);
+  out.at += bytes.length;
+};
+
+/** Wraps everything that was written from `start` on in a byte string. The length of the head depends on the length of
+ * the content, so the content is written first, and moved when the head is written in front of it. */
+const wrap = (out: Writer, start: number): void => {
+  const content = out.bytes.slice(start, out.at);
+  out.at = start;
+  put(out, BYTES, content);
 };
 
 /** Writes a string in UTF-8. A lone surrogate has no UTF-8 form, so a string that holds one cannot be packed. */
-const text = (out: number[], value: unknown): void => {
+const text = (out: Writer, value: unknown): void => {
   if (typeof value !== "string" || /\p{Cs}/u.test(value)) throw new TypeError("the value must be a string without lone surrogates");
   put(out, TEXT, encoder.encode(value));
 };
 
 /** Writes a number of the frame: its sync, an index, or the index of the call that a reply is for. */
-const whole = (out: number[], value: unknown): void => {
+const whole = (out: Writer, value: unknown): void => {
   if (!isNumber(value, 0)) throw new TypeError("a frame number must be an integer from 0 to 4294967295");
   head(out, UINT, value);
 };
 
 /** Writes an error: the number of its code, then its message if it has one. */
-const error = (out: number[], { code, message }: Failure): void => {
+const error = (out: Writer, { code, message }: Failure): void => {
   const number = CODES.indexOf(code) + 1;
   if (number === 0) throw new TypeError(`an error code must be one of ${CODES.join(", ")}`);
   head(out, UINT, number);
@@ -76,13 +100,14 @@ const error = (out: number[], { code, message }: Failure): void => {
 /** Writes a payload: plain data, and bytes as a `Uint8Array`. An integer that JavaScript holds exactly is an integer
  * in CBOR too, and any other number is a 64-bit float. A key whose value is `undefined` has no value, and is omitted.
  * Anything else that is not plain data cannot be packed. */
-const value = (out: number[], data: unknown): void => {
+const value = (out: Writer, data: unknown): void => {
   if (data === false || data === true || data === null) head(out, SIMPLE, data === false ? FALSE : data === true ? TRUE : NULL);
   else if (typeof data === "number" && Number.isSafeInteger(data)) head(out, data < 0 ? NEGATIVE : UINT, data < 0 ? -1 - data : data);
   else if (typeof data === "number") {
-    const float = new DataView(new ArrayBuffer(8));
-    float.setFloat64(0, data);
-    out.push((SIMPLE << 5) | 27, ...new Uint8Array(float.buffer));
+    reserve(out, 9);
+    out.bytes[out.at] = (SIMPLE << 5) | 27;
+    new DataView(out.bytes.buffer).setFloat64(out.at + 1, data);
+    out.at += 9;
   } else if (typeof data === "string") text(out, data);
   else if (data instanceof Uint8Array) put(out, BYTES, data);
   else if (Array.isArray(data)) {
@@ -98,15 +123,15 @@ const value = (out: number[], data: unknown): void => {
   } else throw new TypeError(`a payload must be plain data, not ${typeof data}`);
 };
 
-/** Writes an entry, unwrapped: [index, name, payload?] or [index, reply, code, body?]. */
-const entry = (one: Entry): number[] => {
-  const out: number[] = [];
+/** Writes an entry, wrapped: [index, name, payload?] or [index, reply, code, body?]. */
+const entry = (out: Writer, one: Entry): void => {
+  const start = out.at;
   if ("error" in one) {
     head(out, LIST, one.error.message === undefined ? 3 : 4);
     whole(out, one.index);
     whole(out, one.reply);
     error(out, one.error);
-    return out;
+    return wrap(out, start);
   }
   head(out, LIST, ("call" in one ? 2 : 3) + (one.payload === undefined ? 0 : 1));
   whole(out, one.index);
@@ -116,15 +141,15 @@ const entry = (one: Entry): number[] => {
     head(out, UINT, 0); // a value
   }
   if (one.payload !== undefined) {
-    const payload: number[] = [];
-    value(payload, one.payload);
-    put(out, BYTES, payload);
+    const payload = out.at;
+    value(out, one.payload);
+    wrap(out, payload);
   }
-  return out;
+  wrap(out, start);
 };
 
 /** Both frames begin with [which, from, to, ...]. */
-const begin = (out: number[], items: number, which: number, frame: Frame): void => {
+const begin = (out: Writer, items: number, which: number, frame: Frame): void => {
   head(out, LIST, items);
   head(out, UINT, which);
   text(out, frame.from);
@@ -132,17 +157,17 @@ const begin = (out: number[], items: number, which: number, frame: Frame): void 
 };
 
 const pack = (frame: Frame): Uint8Array => {
-  const out: number[] = [];
+  const out: Writer = { bytes: new Uint8Array(64), at: 0 };
   if ("queue" in frame) {
     begin(out, 5, CONNECTION, frame);
     whole(out, frame.sync);
     head(out, LIST, frame.queue.length);
-    for (const one of frame.queue) put(out, BYTES, entry(one));
+    for (const one of frame.queue) entry(out, one);
   } else {
     begin(out, frame.error.message === undefined ? 4 : 5, ENDED, frame);
     error(out, frame.error);
   }
-  return new Uint8Array(out);
+  return out.bytes.slice(0, out.at);
 };
 
 // ───────────────────────────────── unpack ────────────────────────────────────
@@ -201,8 +226,8 @@ const half = (bits: number): number => {
 
 /** Reads the next item of a payload as plain data. An integer takes up to 9 bytes, and a float 16, 32 or 64 bits. It
  * throws on anything else: a tag, another simple value, an indefinite-length item, a map with a key that is not a
- * string, or bytes that end too soon. */
-const valueOf = (r: Reader): unknown => {
+ * string, an array or a map inside more than `levels` others, or bytes that end too soon. */
+const valueOf = (r: Reader, levels: number): unknown => {
   const item = headOf(r);
   if (!item) throw new TypeError("expected a definite-length item");
   const { major, info, n } = item;
@@ -213,19 +238,21 @@ const valueOf = (r: Reader): unknown => {
     if (end > r.bytes.length) throw new TypeError("the bytes end inside an item");
     const bytes = r.bytes.subarray(r.at, end);
     r.at = end;
-    return major === BYTES ? bytes.slice() : decoder.decode(bytes);
+    // The bytes are copied. The `slice` of a Node `Buffer` copies nothing.
+    return major === BYTES ? new Uint8Array(bytes) : decoder.decode(bytes);
   }
+  if (levels === 0 && (major === LIST || major === MAP)) throw new TypeError("the payload is nested too deep");
   if (major === LIST) {
     const list: unknown[] = [];
-    while (list.length < n) list.push(valueOf(r));
+    while (list.length < n) list.push(valueOf(r, levels - 1));
     return list;
   }
   if (major === MAP) {
     const pairs: [string, unknown][] = [];
     while (pairs.length < n) {
-      const key = valueOf(r);
+      const key = valueOf(r, levels - 1);
       if (typeof key !== "string") throw new TypeError("a map key must be a string");
-      pairs.push([key, valueOf(r)]);
+      pairs.push([key, valueOf(r, levels - 1)]);
     }
     return Object.fromEntries(pairs); // a key such as "__proto__" becomes an ordinary own key
   }
@@ -240,32 +267,33 @@ const valueOf = (r: Reader): unknown => {
 };
 
 /** Reads the payload wrapped in the next item: `{ payload }`, `{}` for a wrapper of zero bytes, which holds no
- * payload, or `null` if it cannot be read. A wrapper holds one value, and nothing after it. */
+ * payload, or `null` if the item is not a wrapper. A wrapper holds one value, and nothing after it. */
 const payloadOf = (r: Reader): { payload?: unknown } | null => {
   const bytes = span(r, BYTES);
   if (bytes === null) return null;
   if (bytes.length === 0) return {};
   const inner: Reader = { bytes, at: 0 };
   try {
-    const payload = valueOf(inner);
-    return inner.at === bytes.length ? { payload } : null;
+    const payload = valueOf(inner, LEVELS);
+    return { payload: inner.at === bytes.length ? payload : UNREADABLE };
   } catch {
-    return null; // not one of the kinds a payload is made of, or nested deeper than the stack allows
+    return { payload: UNREADABLE }; // not one of the kinds a payload is made of, or nested too deep
   }
 };
 
-/** Reads an entry from the bytes it was wrapped in. A call's second item is a string, and a reply's is not. */
+/** Reads an entry from the bytes it was wrapped in. A call's second item is a string, and a reply's is not. Bytes that
+ * follow the list are not items of it, so an item that the list does not have cannot be read. */
 const entryOf = (bytes: Uint8Array): unknown => {
   const r: Reader = { bytes, at: 0 };
   const items = read(r, LIST), index = read(r, UINT);
-  if (items === null || index === null) return null;
-  if (r.at < bytes.length && bytes[r.at] >> 5 === TEXT) {
+  if (!items || index === null) return null;
+  if (items > 1 && r.at < bytes.length && bytes[r.at] >> 5 === TEXT) {
     const call = textOf(r), payload = items > 2 ? payloadOf(r) : {};
     return call === null || payload === null ? { index, error: null } : { index, call, ...payload };
   }
-  const reply = read(r, UINT);
+  const reply = items > 1 ? read(r, UINT) : null;
   if (reply === null) return { index, error: null };
-  const code = read(r, UINT);
+  const code = items > 2 ? read(r, UINT) : null;
   if (code === 0) {
     const payload = items > 3 ? payloadOf(r) : {};
     return payload === null ? { index, reply, error: null } : { index, reply, ...payload };
@@ -297,7 +325,7 @@ const unpack = (bytes: Uint8Array): unknown => {
     if (items > 4) error.message = textOf(r);
     return { from, to, error };
   }
-  const sync = read(r, UINT), count = items > 4 ? read(r, LIST) : null;
+  const sync = items > 3 ? read(r, UINT) : null, count = items > 4 ? read(r, LIST) : null;
   return { from, to, sync, queue: count === null ? null : entriesOf(r, count) };
 };
 
