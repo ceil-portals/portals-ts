@@ -18,28 +18,46 @@ import type { Connection, Description, Failure, Members, OpenOptions } from "./t
 import { actionsOf, entryContentOf, errorFrom, errorOf, isId, isNumber, isObject, isTimeout, keyOf, LENGTH, lengthOf, LIMITS, PortalError, TOP, UNREADABLE } from "./helpers.ts";
 
 // A frame arrived. It is unpacked once, and read here as plain data. Data that is not a frame is dropped (rule 13), and
-// so is a frame from anybody other than the sender that the connection has (rule 19). The ended frame ends the
-// connection, and this side does not respond to it (rule 10). A frame of an unknown connection begins one (rule 3), or
-// this side responds to it with the ended frame and `gone` (rule 11). In a frame of a known connection, `sync` and
-// `queue` are read (rules 15, 5, 18), and each entry that is next goes to `local.dispatch` (rules 8, 4, 9).
+// so is a frame from anybody other than the sender that the connection has (rule 19). A frame of another version ends
+// the connection with `failed` (rule 20). The ended frame ends it too, and this side does not respond to that frame
+// (rule 10). A frame of an unknown connection begins one (rule 3), or this side responds to it with the ended frame and
+// `gone` (rule 11). In a frame of a known connection, `sync` and `queue` are read (rules 15, 5, 18), and each entry that
+// is next goes to `local.dispatch` (rules 8, 4, 9).
 const localReceive: Members["local.receive"] = ({ data, link, who, shared, onlyResponds }, core) => {
   const { exposed, connections, limits = LIMITS } = core.state();
   // Data that is longer than a frame may be is dropped before it is unpacked.
   if (lengthOf(data) > limits.frame) return;
   const frame = core["packager.unpack"](data);
   if (!isObject(frame)) return;
-  const { from, to, sync, queue, error } = frame;
-  // Rule 13: a frame is an object whose `from` and `to` are ids, with either `queue` or `error`, but not both.
-  if (!isId(from) || !isId(to) || (error === undefined) === (queue === undefined)) return;
+  const { from, to, sync, queue, error, v } = frame;
+  // Rule 13: a frame is an object whose `from` and `to` are ids, with either `queue` or `error`, but not both. An object
+  // with the key `v` is a frame of another version, and nothing but its ids is read (rule 20).
+  if (!isId(from) || !isId(to) || (v === undefined && (error === undefined) === (queue === undefined))) return;
   // What this side exposes under the id that the frame is addressed to, if anything.
   const named = exposed.get(to);
   const connection = connections.get(keyOf(to, from));
   // Rule 19: a side drops a frame that comes from anybody other than the sender that it remembers. A visitor remembers
   // one once it is accepted.
   if (connection && (connection.host || connection.opened) && connection.who !== who) return;
-  // A host drops a frame for a name that it no longer exposes: `unexpose` is ending this connection, and the ether
-  // delivers in `send`.
-  if (connection?.host && !named) return;
+  // A side drops a frame of a connection that it is ending: the ether may deliver in `send`, and a side of another
+  // version responds to the ended frame. A host also drops a frame for a name that it no longer exposes: `unexpose` is
+  // ending this connection.
+  if (connection && (connection.ending || (connection.host && !named))) return;
+  // A host sends on the link that the visitor's latest frame came from.
+  if (connection?.host) {
+    connection.link = link;
+    connection.lastSeen = Date.now();
+  }
+  // Rule 20: a frame of another version ends a known connection, as a frame that cannot be read does (rule 15). Without
+  // a connection, this side responds only if it exposes the name that the frame is addressed to, also when the link is
+  // not shared: it cannot tell whether the frame is the ended frame, and two sides that responded to every such frame
+  // would never stop.
+  if (v !== undefined) {
+    const failure: Failure = { code: "failed", message: "the frame is of another version" };
+    if (connection) core.end({ connection, error: failure });
+    else if (named) core["ether.send"]({ data: core["packager.pack"]({ from: to, to: from, error: failure }), link });
+    return;
+  }
   // Rule 10: the ended frame ends a known connection, and this side does not respond to it.
   if (error !== undefined) return connection && core.forget({ connection, error: errorOf(error) });
 
@@ -92,11 +110,6 @@ const localReceive: Members["local.receive"] = ({ data, link, who, shared, onlyR
     return;
   }
 
-  // A host sends on the link that the visitor's latest frame came from.
-  if (connection.host) {
-    connection.link = link;
-    connection.lastSeen = Date.now();
-  }
   // Rule 15: a `sync` that is not a number, or a `queue` that is not an array, ends the connection.
   if (!isNumber(sync, 0) || !Array.isArray(queue)) return core.end({ connection, error: { code: "failed", message: "the frame cannot be read" } });
   // Rule 5: a `sync` that is not the index of an entry of this side is from another connection. To a host, a visitor
@@ -181,6 +194,7 @@ const begin: Members["begin"] = (parts, core) => {
     sync: host ? 1 : 0, // a host begins with the visitor's `@enter` accepted
     queue: [],
     opened: false,
+    ending: false,
     sending: false,
     partial: false,
     lastSeen: Date.now(),
@@ -357,6 +371,7 @@ const end: Members["end"] = ({ connection, error }, core) => {
   } catch {
     return core.forget({ connection, error });
   }
+  connection.ending = true;
   core["ether.send"]({ data, link: connection.link });
   core.forget({ connection, error });
 };

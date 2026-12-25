@@ -124,7 +124,7 @@ const shop = await core.open({
 | `timeout` | How many milliseconds to wait to be accepted. After that, the promise rejects with `timeout`, and the visitor leaves. If omitted, the visitor waits indefinitely |
 | `link` | The link of the ether to enter over, for an ether that has several |
 
-A rejected visitor gets the error that the other side sent: the promise rejects with `denied` when the visitor is denied, with `failed` when the host has no slot for another visitor, and with `gone` when the other side reports that it exposes nothing under the name. It also rejects with `failed` when your core already has its largest number of visits. [Limits](#limits) explains both. Invalid arguments reject with a `TypeError`. A `timeout` must be a number of milliseconds from 0 to 2147483647, and anything else is an invalid argument.
+A rejected visitor gets the error that the other side sent: the promise rejects with `denied` when the visitor is denied, with `failed` when the host has no slot for another visitor, and with `gone` when the other side reports that it exposes nothing under the name. It also rejects with `failed` when your core already has its largest number of visits. [Limits](#limits) explains both. When the host responds with a frame of [another version](https://github.com/ceil-portals/portals-paradigm#frames-of-another-version), the promise rejects with `failed` too. Invalid arguments reject with a `TypeError`. A `timeout` must be a number of milliseconds from 0 to 2147483647, and anything else is an invalid argument.
 
 `await core.describe(id)` enters, asks what is exposed under the id, and leaves. It resolves to `{ id, description, actions }`, where `actions` has one `{}` for each action name. For what is exposed with a `type`, it resolves to `{ id, description, type, actions }`, and `actions` is empty.
 
@@ -156,7 +156,7 @@ A call that does not produce a value rejects with a `PortalError`, which is an `
 | --- | --- |
 | `denied` | The host does not allow this caller to call this action, or does not accept the visitor |
 | `unknown` | The other side has no such action |
-| `failed` | The action threw, its value could not be packed or was too long for a frame, something in a frame could not be read, or a [limit](#limits) was reached |
+| `failed` | The action threw, its value could not be packed or was too long for a frame, something in a frame could not be read, a frame of another version arrived, or a [limit](#limits) was reached |
 | `gone` | The connection has ended because a side left, what was exposed was removed, the host ended the visitor's connection to accept another visitor, or the other side does not know the connection |
 | `timeout` | The call, or `open`, waited longer than its `timeout` |
 
@@ -235,11 +235,11 @@ Both ends of a link must use the same packager. Use `cbor` to talk with a progra
 
 `pack(frame)` returns the data of an entire frame. A frame is `{ from, to, sync, queue: [entry, ...] }` or `{ from, to, error: { code, message } }`, and an entry is `{ index, call, payload }`, `{ index, reply, payload }` or `{ index, reply, error }`. A payload of `undefined` means no payload, and `null` is a value in its own right.
 
-`unpack(data)` returns the frame as plain data: objects with their own keys, arrays, strings, numbers, `true`, `false` and `null`, and, with `cbor`, bytes as a `Uint8Array`. If the data cannot be read at all, such as a string that is not JSON, bytes that are not UTF-8, or bytes that are not a `cbor` frame, it returns `undefined`. If only the payload of an entry cannot be read, it returns the entry with `UNREADABLE`, a symbol that this package exports, as its payload. The core accepts such an entry, and only its call fails: the action is not called, and the reply is `failed`. If the entry is a reply, the call that waits for it rejects with `failed`.
+`unpack(data)` returns the frame as plain data: objects with their own keys, arrays, strings, numbers, `true`, `false` and `null`, and, with `cbor`, bytes as a `Uint8Array`. If the data cannot be read at all, such as a string that is not JSON, bytes that are not UTF-8, or bytes that are not a `cbor` frame, it returns `undefined`. For a frame of [another version](https://github.com/ceil-portals/portals-paradigm#frames-of-another-version), every packager, including a custom one, must return an object with `from`, `to` and the key `v`, which can have any value except `undefined`. If only the payload of an entry cannot be read, it returns the entry with `UNREADABLE`, a symbol that this package exports, as its payload. The core accepts such an entry, and only its call fails: the action is not called, and the reply is `failed`. If the entry is a reply, the call that waits for it rejects with `failed`.
 
 With each of the three packagers above, a payload that is nested deeper than the core's [limit](#limits) `depth` allows is `UNREADABLE`. So `call` rejects such a payload with a `TypeError`, and a call whose result is nested too deep is replied to with `failed`. `depth` has no effect on a custom packager. Its two functions receive the core as their second argument, like every member, and can read the limits from `core.state()`.
 
-Apart from this limit, a packager does not validate what it unpacks. The core unpacks each arriving frame once, and decides itself how each part is read: it drops data that is not a frame, and it reads an entry in full only when that entry is the next one to accept. The core also unpacks a frame that it has just packed. When it queues an entry of its own, it packs a frame around that entry and unpacks it again, to copy the entry, to detect a value that cannot be packed, and to measure the frame.
+Apart from this limit, a packager does not validate what it unpacks. The core unpacks each arriving frame once, and decides itself how each part is read: it drops data that is not a frame, it reads only the ids of a frame of another version, and it reads an entry in full only when that entry is the next one to accept. The core also unpacks a frame that it has just packed. When it queues an entry of its own, it packs a frame around that entry and unpacks it again, to copy the entry, to detect a value that cannot be packed, and to measure the frame.
 
 The core adds up the lengths of these frames to decide how many entries one frame can carry. So the output of a packager must grow with its input: the data of a frame with several entries must not be longer than the data of separate frames with one entry each, added together. The three packagers above have this property, and a packager of your own must have it too. If `pack` throws for a frame that the core has to send, the connection ends with `failed`.
 
@@ -253,7 +253,8 @@ A payload is plain data: integers, other numbers, strings, `true`, `false`, `nul
 
 When `unpack` cannot read a part, it returns that part in a form that the core handles as it would handle the same problem in JSON text, so the core behaves as the C library does:
 
-- Bytes that are not an array starting with 0 or 3, with a `from` and a `to` as strings, are not a frame. The core drops them.
+- Bytes that are not an array starting with an unsigned integer, with a `from` and a `to` as strings, are not a frame. The core drops them.
+- An array that starts with an unsigned integer other than 0 and 3 is a frame of another version. It is returned as `{ from, to, v }`, where `v` is that integer, and nothing after the ids is read. The connection ends with `failed`.
 - A `sync` or a `queue` that cannot be read, such as a number written in 9 bytes or an indefinite-length array, is `null`. The connection ends with `failed`.
 - An entry whose index cannot be read is `null`. The connection ends with `failed` when the core reaches it.
 - An entry that cannot be read in full keeps its index, and the index it replies to if that could be read, with `error: null` instead of the rest. The core skips it by its index when it is not the next one, and ends the connection with `failed` when it is.
@@ -451,13 +452,13 @@ Each file prints a line for each check and ends with `PASS, n checks` or `FAIL, 
 
 | File | Description |
 | --- | --- |
-| `tests/rules.ts` | The 19 rules of the frames, one by one. The test acts as the ether, and passes a core hand-written frames |
+| `tests/rules.ts` | The 20 rules of the frames, one by one. The test acts as the ether, and passes a core hand-written frames |
 | `tests/frames.ts` | How many frames are sent, between two cores on a medium whose latency and losses the test sets: a call needs as many frames after 3,000 calls as after 300, and each call runs once and gets one reply, also when frames are lost or replaced by the next one, and when one side can send only in response to a frame |
 | `tests/limits.ts` | The limits, one by one: what happens at each limit and just below it, with hand-written frames and between two cores |
-| `tests/paradigm.ts` | The test cases of the portals paradigm, which every portals library is tested against: each valid frame is read from its text, and is packed to exactly its bytes and unpacked from them; no invalid frame is accepted; each byte string that is not a frame is dropped |
+| `tests/paradigm.ts` | The test cases of the portals paradigm, which every portals library is tested against: each valid frame is read from its text, and is packed to exactly its bytes and unpacked from them; no invalid frame is accepted; each frame of another version is read as one, with its two ids; each byte string that is not a frame is dropped |
 | `tests/face.ts` | The code that you write, end to end, over the local ether |
 | `tests/extend.ts` | Members replaced, wrapped and added, members with a dot in their names, a custom state, and a core driven manually |
-| `tests/packagers.ts` | `json`, `jsonBytes` and `cbor`: a frame packed and unpacked, data that is not a frame, two cores end to end over bytes, and payloads nested to the limit and beyond it, with several values of `depth` and with up to 100,000 levels |
+| `tests/packagers.ts` | `json`, `jsonBytes` and `cbor`: a frame packed and unpacked, data that is not a frame, frames of another version, two cores end to end over bytes, and payloads nested to the limit and beyond it, with several values of `depth` and with up to 100,000 levels |
 | `tests/cbor.ts` | `cbor` against the bytes of the C library: frames that two programs using it sent each other, payloads of every kind, and what a core does with a part that it cannot read |
 | `tests/lossy.ts` | Many calls each way while frames are lost, duplicated and reordered on their way to a local ether, and unacknowledged entries are resent |
 | `tests/mutated.ts` | Data that is almost a frame: the paradigm's test cases with flipped bits, cut, with changed lengths, with inserted bytes, and joined. For 5,000 of them per packager, it compares what `unpack` returns, and what a core does, with what the paradigm defines |

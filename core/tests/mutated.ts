@@ -135,13 +135,14 @@ const entryIn = (bytes: Uint8Array): unknown => {
   return { ...replied, error: { code: CODES[code.number - 1] ?? code.number, ...(message && { message: textIn(message.content) }) } };
 };
 
-/** Reads [0, from, to, sync, [entry, ...]] or [3, from, to, code, message?]. */
+/** Reads [0, from, to, sync, [entry, ...]] or [3, from, to, code, message?]. A list that starts with another number is a
+ * frame of another version: the number and the two ids are read, and nothing else. */
 const frameIn = (bytes: Uint8Array): unknown => {
-  const [kind] = itemsOf(bytes, UINT);
-  if (kind?.number !== 0 && kind?.number !== 3) return undefined;
-  const [, from, to, fourth, fifth] = itemsOf(bytes, UINT, TEXT, TEXT, UINT, kind.number === 3 ? TEXT : LIST);
-  if (!from || !to) return undefined;
+  const [kind, from, to] = itemsOf(bytes, UINT, TEXT, TEXT);
+  if (!kind || !from || !to) return undefined;
   const ids = { from: textIn(from.content), to: textIn(to.content) };
+  if (kind.number !== 0 && kind.number !== 3) return { ...ids, v: kind.number };
+  const [, , , fourth, fifth] = itemsOf(bytes, UINT, TEXT, TEXT, UINT, kind.number === 3 ? TEXT : LIST);
   if (kind.number === 3) {
     const code = fourth && (CODES[fourth.number - 1] ?? fourth.number);
     return { ...ids, error: { ...(fourth !== undefined && { code }), ...(fifth !== undefined && { message: fifth && textIn(fifth.content) }) } };
@@ -224,11 +225,13 @@ const required = (frame: unknown, before: Connections, { who, shared, onlyRespon
   const nothing: Reaction = { sent: [], called: [], connections: before };
   if (!isPlain(frame)) return nothing; // rule 13
   const { from, to, sync, queue, error } = frame;
-  if (!isId(from) || !isId(to) || (queue === undefined) === (error === undefined)) return nothing; // rule 13
+  const isAnother = "v" in frame; // rule 20
+  if (!isId(from) || !isId(to) || (!isAnother && (queue === undefined) === (error === undefined))) return nothing; // rule 13
   const ids = `${to} ${from}`;
   const { [ids]: known, ...others } = before;
   const ended = (code: unknown): Plain => ({ from: to, to: from, error: { code } });
   if (known && (known.host || known.opened) && who !== known.who) return nothing; // rule 19
+  if (isAnother) return { sent: known || NAMES.includes(to) ? [ended("failed")] : [], called: known?.opened ? ["closed with failed"] : [], connections: others }; // rule 20
   if (error !== undefined) return known ? { sent: [], called: known.opened ? [`closed with ${codeOf(error)}`] : [], connections: others } : nothing; // rule 10
 
   if (!known) {
@@ -339,14 +342,17 @@ const coreOver = (packager: Packager) => {
 
 const INPUTS = 5000 * times;
 
-/** What a reaction comes down to. The inputs must reach each of these. */
-const OUTCOMES = ["nothing", "begun", "denied", "gone", "opened", "an action runs", "the state is sent", "ended by the other side", "ended with failed", "ended with gone"];
-const outcomeOf = ({ sent: [frame], called, connections }: Reaction, before: Connections): string => {
+/** What the reaction to a frame comes down to. The inputs must reach each of these. */
+const OUTCOMES = [
+  "nothing", "begun", "denied", "gone", "opened", "an action runs", "the state is sent", "ended by the other side", "ended with failed", "ended with gone",
+  "failed for another version", "ended with failed for another version",
+];
+const outcomeOf = (frame: unknown, { sent: [response], called, connections }: Reaction, before: Connections): string => {
   const change = Object.keys(connections).length - Object.keys(before).length;
-  if (isPlain(frame?.error)) return change < 0 ? `ended with ${frame.error.code}` : String(frame.error.code);
+  if (isPlain(response?.error)) return `${change < 0 ? "ended with " : ""}${response.error.code}${isPlain(frame) && "v" in frame ? " for another version" : ""}`;
   if (change !== 0) return change > 0 ? "begun" : "ended by the other side";
   if (called.length > 0) return called.some(Array.isArray) ? "an action runs" : "opened";
-  return frame === undefined ? "nothing" : "the state is sent";
+  return response === undefined ? "nothing" : "the state is sent";
 };
 
 // Frames that the mutations seldom produce. They come first, each of them eight times, because the connection that a
@@ -421,7 +427,7 @@ for (const format of formats) {
       before.forEach((connections, place) => {
         const due = required(frame, connections, arrival);
         if (!same(done[place], due)) fail(reacting, `with ${what}, ${JSON.stringify(arrival)}, to a core with ${JSON.stringify(connections)}: ${JSON.stringify(done[place])}, not ${JSON.stringify(due)}`);
-        const outcome = outcomeOf(due, connections);
+        const outcome = outcomeOf(frame, due, connections);
         if (outcome in reached) reached[outcome]++;
       });
     }

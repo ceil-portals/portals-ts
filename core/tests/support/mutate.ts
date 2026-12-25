@@ -137,9 +137,9 @@ export const kinds = [
 export type Format = {
   name: string;
   packager: Packager;
-  /** The cases as bytes: the valid frames and the invalid ones for JSON, and the valid frames and the byte strings that
-   * are dropped for `cbor`. The first frames of a connection are in the list several times, because most mutations turn
-   * one into a frame that begins no connection. */
+  /** The cases as bytes: the valid frames and the invalid ones for JSON, and the valid frames, the frames of another
+   * version and the byte strings that are dropped for `cbor`. The first frames of a connection are in the list several
+   * times, because most mutations turn one into a frame that begins no connection. */
   cases: Uint8Array[];
   /** Turns bytes into data for the packager. */
   dataOf(bytes: Uint8Array): unknown;
@@ -151,7 +151,7 @@ export const bytesIn = (data: unknown): Uint8Array => (data instanceof Uint8Arra
 
 type Case = { frame?: { sync?: number }; bytes?: string };
 const paradigm = process.env.PARADIGM ?? decodeURIComponent(new URL("../../../../portals-paradigm", import.meta.url).pathname);
-const read = (): { valid: Case[]; invalid: Case[]; dropped: Case[] } => {
+const read = (): { valid: Case[]; invalid: Case[]; another: Case[]; dropped: Case[] } => {
   try {
     return JSON.parse(process.getBuiltinModule("node:fs").readFileSync(`${paradigm}/examples.json`, "utf8")).frames;
   } catch {
@@ -159,10 +159,10 @@ const read = (): { valid: Case[]; invalid: Case[]; dropped: Case[] } => {
     return finish();
   }
 };
-const { valid, invalid, dropped } = read();
+const { valid, invalid, another, dropped } = read();
 const weighed = [...valid, ...Array.from({ length: 10 }, () => valid.filter(({ frame }) => frame?.sync === 0)).flat()];
 const texts = [...weighed, ...invalid].map(({ frame }) => encoder.encode(JSON.stringify(frame)));
-const binaries = [...weighed, ...dropped].map(({ bytes = "" }) => bytesOf(bytes));
+const binaries = [...weighed, ...another, ...dropped].map(({ bytes = "" }) => bytesOf(bytes));
 
 export const formats: Format[] = [
   { name: "json", packager: json, cases: texts, dataOf: (bytes) => decoder.decode(bytes), changeLength: changeValue },

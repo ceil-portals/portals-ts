@@ -13,10 +13,12 @@
 // In a reply, code 0 is a value and its body is the payload. Codes 1 to 5 are the errors, and the body is the message.
 //
 // `unpack` reads a frame as the C library reads it, and returns what it read under the keys of the frame in JSON, for
-// the core to judge. Bytes that are not an array starting with 0 or 3, with a `from` and a `to` as strings, are not a
-// frame. Outside a payload, a number written in 9 bytes and an indefinite-length item are not read, and items after
-// the named ones are not read at all. A part that cannot be read is returned in a form that the core handles as it
-// would handle the same problem in JSON text:
+// the core to judge. Bytes that are not an array starting with an unsigned integer, with a `from` and a `to` as
+// strings, are not a frame. An array that starts with a number other than 0 and 3 is a frame of another version (rule
+// 20): it is returned as `{ from, to, v }`, where `v` is that number, and nothing after the ids is read. Outside a
+// payload, a number written in 9 bytes and an indefinite-length item are not read, and items after the named ones are
+// not read at all. A part that cannot be read is returned in a form that the core handles as it would handle the same
+// problem in JSON text:
 //
 //   - a `sync` or a `queue` that cannot be read is `null`, and so is an entry whose index cannot be read;
 //   - an entry that cannot be read in full keeps its index, and the index it replies to if that was read, with
@@ -319,7 +321,8 @@ const unpack = (bytes: Uint8Array, core?: Core): unknown => {
   if (!(bytes instanceof Uint8Array)) return undefined;
   const r: Reader = { bytes, at: 0 };
   const items = read(r, LIST), which = read(r, UINT), from = textOf(r), to = textOf(r);
-  if (items === null || which === null || from === null || to === null || items < 3 || (which !== CONNECTION && which !== ENDED)) return undefined;
+  if (items === null || which === null || from === null || to === null || items < 3) return undefined;
+  if (which !== CONNECTION && which !== ENDED) return { from, to, v: which }; // a frame of another version (rule 20)
   if (which === ENDED) {
     const error: { code?: unknown; message?: unknown } = {};
     if (items > 3) error.code = nameOf(read(r, UINT));

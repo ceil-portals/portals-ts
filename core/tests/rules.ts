@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // The rules of version 1, one by one. The test acts as the ether: it passes a core hand-written frames, and reads
-// what the core sends. Frames are carried one at a time, so every run is the same.
+// what the core sends. Frames are carried one at a time, so every run is the same. They are JSON text, and for rule 20
+// also the bytes of `cbor`.
 //
 // The host is "sensor". Its action `bump` counts how often it ran. The numbers are fixed in advance through `random`:
 // the sensor counts each connection it begins from the next of the numbers it was created with, and a visitor's two
@@ -10,10 +11,10 @@
 //
 //   FRAMES_OUT=frames.jsonl node tests/rules.ts
 //
-// also appends every frame that a core sent to the file, one per line. The frames that a test writes by hand are not
-// among them.
+// also appends every frame that a core sent to the file, one per line, as JSON text. The frames that a test writes
+// directly are not among them.
 
-import { createCore, PortalError, type Caller, type Connection, type Exposed, type Extension, type Core, type Side } from "../src/index.ts";
+import { cbor, createCore, json, PortalError, type Caller, type Connection, type Exposed, type Extension, type Core, type Frame, type Packager, type Side } from "../src/index.ts";
 import { check, drawn, finish, group, keep, tick, watch } from "./support/harness.ts";
 
 /** A frame that a core sent, read back. */
@@ -28,16 +29,16 @@ const VISITOR = "3a1aa6e23fe54021";
 let bumps = 0;
 
 /** A core whose ether is the test: what it sends waits in `sent`. */
-const node = (extend: Extension): Node => {
+const node = (extend: Extension, packager: Packager = json): Node => {
   const sent: Sent[] = [];
-  const core = createCore({ ether: { attach: () => {}, send: ({ data }) => void sent.push(JSON.parse(keep(data))) }, extend });
-  return { core, sent, opened: [], closed: [] };
+  const send = ({ data }: { data: unknown }, core: Core): void => void sent.push(JSON.parse(keep(JSON.stringify(core["packager.unpack"](data)))));
+  return { core: createCore({ ether: { attach: () => {}, send }, packager, extend }), sent, opened: [], closed: [] };
 };
 
 /** The host "sensor" on its own core, after a start or a restart. Each connection it begins counts from the next
  * of `starts`, then from 7. */
-const sensor = (starts: number[], extra: Partial<Exposed> = {}): Node => {
-  const s = node({ random: () => (starts.shift() ?? 7) - 1 });
+const sensor = (starts: number[], extra: Partial<Exposed> = {}, packager?: Packager): Node => {
+  const s = node({ random: () => (starts.shift() ?? 7) - 1 }, packager);
   s.core.expose({
     id: "sensor",
     description: "a sensor",
@@ -51,7 +52,7 @@ const sensor = (starts: number[], extra: Partial<Exposed> = {}): Node => {
 };
 
 /** A visitor whose id is always VISITOR. */
-const visitor = (): Node => node({ random: drawn([0x3a1aa6e2, 0x3fe54021]) });
+const visitor = (packager?: Packager): Node => node({ random: drawn([0x3a1aa6e2, 0x3fe54021]) }, packager);
 
 /** What a core has sent since the last call. */
 const out = (from: Node): Sent[] => from.sent.splice(0);
@@ -66,10 +67,10 @@ const sendAgain = async (from: Node): Promise<void> => {
   await tick();
 };
 
-/** Passes frames to a core on its link 1, one at a time, and waits for what they trigger. A frame that is not a
- * string is a JSON value. */
+/** Passes frames to a core on its link 1, one at a time, and waits for what they trigger. A string and bytes are passed
+ * as they are. Anything else is packed as the core packs a frame. */
 const carry = async (frames: unknown[], to: Node, arrival: { who?: unknown; shared?: boolean; onlyResponds?: boolean } = {}): Promise<void> => {
-  for (const frame of frames) to.core["local.receive"]({ data: typeof frame === "string" ? frame : JSON.stringify(frame), link: 1, ...arrival });
+  for (const frame of frames) to.core["local.receive"]({ data: typeof frame === "string" || frame instanceof Uint8Array ? frame : to.core["packager.pack"](frame as Frame), link: 1, ...arrival });
   await tick();
 };
 
@@ -99,9 +100,9 @@ const same = (one: unknown, other: unknown): boolean => JSON.stringify(one) === 
 
 /** A visitor that has entered the sensor, with both sides quiet: the connection has opened, and nothing is waiting to
  * be acknowledged. `first` is the visitor's first frame. */
-const entered = async (starts: number[], extra?: Partial<Exposed>) => {
-  const v = visitor();
-  const s = sensor(starts, extra);
+const entered = async (starts: number[], extra?: Partial<Exposed>, packager?: Packager) => {
+  const v = visitor(packager);
+  const s = sensor(starts, extra, packager);
   const opening = v.core.open({ id: "sensor", onClose: (error) => void v.closed.push(`${error.code}:${error.message}`) });
   await tick();
   const first = out(v);
@@ -1014,6 +1015,110 @@ await group("rule 19, on a visit", async () => {
   check("rule 19: if the ether identified nobody when the visitor was accepted, a frame of an identified sender is dropped, as on a host", dropped && out(u).length === 1);
 });
 
+// ── frames of another version ─────────────────────────────────────────────────
+
+/** How a frame of another version is written for each packager: as a frame of version 1 that also has the key `v`, or
+ * that has another first item, given here as the bytes of its number. So a core that reads more of it than the two ids
+ * acts on it as on a frame of version 1. None of `wrong` is an id, and `undefined` omits the key. */
+const FORMATS: { name: string; packager: Packager; another: (frame: object, value?: any) => unknown; values: unknown[]; what: string; wrong: unknown[] }[] = [
+  {
+    name: "json",
+    packager: json,
+    another: (frame, v = 2) => JSON.stringify({ ...frame, v }),
+    values: [1, 2, null, "2"],
+    what: "whatever the value of v is: 1, 2, null or a string",
+    wrong: ["", "a b", "sensör", "x".repeat(37), 7, undefined],
+  },
+  {
+    name: "cbor",
+    packager: cbor,
+    another: (frame, first = [4]) => {
+      const [items, , ...rest] = node({}, cbor).core["packager.pack"](frame as Frame) as Uint8Array;
+      return Uint8Array.from([items, ...first, ...rest]);
+    },
+    values: [[1], [2], [4], [24, 255], [26, 255, 255, 255, 255]],
+    what: "whatever its first item is: 1, 2, 4, 255 or 4294967295",
+    wrong: ["", "a b", "sensör", "x".repeat(37)],
+  },
+];
+
+for (const { name, packager, another, values, what, wrong } of FORMATS) {
+  const failure = { code: "failed", message: "the frame is of another version" };
+
+  await group(`rule 20, ${name}`, async () => {
+    const asked: string[] = [];
+    const s = sensor([50000], { allow: (_caller, action) => (asked.push(action), true) }, packager);
+    /** What the host sends in return for these frames, first over a link that is shared, then over one that is not. */
+    const responses = async (...frames: unknown[]): Promise<Sent[]> => {
+      for (const shared of [true, false]) await carry(frames, s, { shared });
+      return out(s);
+    };
+    /** Whether no connection has begun, and no callback has been called. */
+    const untouched = (): boolean => s.core.state().connections.size + asked.length + s.opened.length + s.closed.length === 0;
+
+    const beginning = { from: VISITOR, to: "sensor", sync: 0, queue: [{ index: 1, call: "@enter" }] };
+    const response = { from: "sensor", to: VISITOR, error: failure };
+    check(
+      `rule 20, ${name}: a host responds with the ended frame and failed to a frame of another version that is addressed to its name, over any link: no connection begins, and neither allow nor onOpen is called`,
+      same(await responses(another(beginning)), [response, response]) && untouched(),
+    );
+    check(
+      `rule 20, ${name}: a core does not respond to one that is addressed to a name that it does not expose, also over a link that is not shared`,
+      (await responses(another({ ...beginning, to: "elsewhere" }))).length === 0 && untouched(),
+    );
+    const each = await responses(...values.map((value) => another(beginning, value)));
+    check(`rule 20, ${name}: a frame is of another version ${what}`, each.length === 2 * values.length && each.every((one) => same(one, response)) && untouched());
+    const unread = await responses(...wrong.flatMap((id) => [another({ ...beginning, from: id }), another({ ...beginning, to: id })]));
+    const dropped = unread.length === 0 && untouched();
+    await carry([beginning], s);
+    check(
+      `rule 20, ${name}: one with a from or a to that is not an id is dropped, and a frame of version 1 that comes after it begins a connection`,
+      dropped && ended(out(s)) === "" && s.core.state().connections.size === 1 && asked.join() === "@enter",
+    );
+  });
+
+  await group(`rule 20, ${name}, before a visitor is accepted`, async () => {
+    const v = visitor(packager);
+    const opening = watch(v.core.open({ id: "sensor", onClose: ({ code }) => void v.closed.push(code) }));
+    await tick();
+    out(v);
+    await carry([another({ from: "sensor", to: VISITOR, sync: 1, queue: [{ index: 50000, reply: 1 }] })], v);
+    check(
+      `rule 20, ${name}: a visitor that is not accepted yet ends the connection: the ended frame is sent, open rejects with failed, and onClose is not called`,
+      same(out(v), [{ from: VISITOR, to: "sensor", error: failure }]) && opening.code === "failed" && v.closed.length + v.core.state().connections.size === 0,
+    );
+  });
+
+  for (const side of ["host", "visitor"])
+    await group(`rule 20, ${name}, on an open connection of a ${side}`, async () => {
+      bumps = 0;
+      const { v, s, host } = await entered([50000], {}, packager);
+      const [receiver, from, to] = side === "host" ? [s, VISITOR, "sensor"] : [v, "sensor", VISITOR];
+      const record = one(receiver);
+      /** This side would accept the entry of this frame in version 1: it is next, and replies to this side's latest entry. */
+      const frame = (): unknown => another({ from, to, sync: record.next - 1, queue: [{ index: record.sync + 1, reply: record.next - 1, payload: "read" }] });
+
+      await carry([frame()], receiver, { who: "eve" });
+      const dropped = out(receiver).length === 0;
+      const next = watch(host.call("bump"));
+      await settle(v, s);
+      check(
+        `rule 20, ${name}: a ${side} drops a frame of another version from anybody but the sender that it remembers (rule 19): the connection stays open, and the next call runs`,
+        dropped && next.value === 1 && v.closed.length + s.closed.length === 0,
+      );
+
+      const waiting = watch(record.caller.call("bump"));
+      await tick();
+      out(receiver);
+      await carry([frame()], receiver);
+      check(
+        `rule 20, ${name}: from that sender, it ends the connection of a ${side} with failed, as in rule 15: the ended frame is sent, onClose is called, and a call that waits for its reply rejects with gone`,
+        same(out(receiver), [{ from: to, to: from, error: failure }]) &&
+          receiver.closed.join() === `failed:${failure.message}` && waiting.code === "gone" && receiver.core.state().connections.size === 0,
+      );
+    });
+}
+
 // ── links ─────────────────────────────────────────────────────────────────────
 await group("links", async () => {
   /** A core whose ether records the link of each frame that leaves. */
@@ -1034,9 +1139,11 @@ await group("links", async () => {
   hand(right, host.core, "two");
   await tick();
   hand({ from: "stranger", to: "elsewhere", sync: 3, queue: [] }, host.core, "three");
+  hand({ v: 2, from: VISITOR, to: "sensor" }, host.core, "four"); // it ends the connection (rule 20)
+  hand({ v: 2, from: VISITOR, to: "sensor" }, host.core, "five");
   check(
-    "a host answers on the link that the visitor's latest frame came on, and a frame of a connection it does not know on the link that it came on",
-    host.links.join() === "one,two,three",
+    "a host responds on the link that the visitor's latest frame came on, also when that frame is of another version, and to a frame of a connection it does not know on the link that it came on",
+    host.links.join() === "one,two,three,four,five",
   );
 
   const guest = linked({ random: drawn([0x3a1aa6e2, 0x3fe54021]) });

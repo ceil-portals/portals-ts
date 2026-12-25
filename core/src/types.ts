@@ -125,6 +125,8 @@ export type Connection = {
   queue: (Entry & { [LENGTH]?: number })[];
   /** For a visitor, true once `@enter` was replied to. For a host, true once a frame of the visitor passed rule 5. */
   opened: boolean;
+  /** True once this side sends the ended frame. From then on, it drops every frame of the connection. */
+  ending: boolean;
   /** True when its frame was requested and has not left yet. */
   sending: boolean;
   /** True when its last frame did not carry every entry that was unacknowledged at that time. */
@@ -232,8 +234,9 @@ export type Packager<Data = unknown> = {
   /** Returns the data of an entire frame. */
   pack(frame: Frame, core: Core): Data;
   /** Returns the frame as plain data: objects with their own keys, arrays, strings, numbers, `true`, `false`, `null`,
-   * and bytes as a `Uint8Array`. A payload that cannot be read is `UNREADABLE`. Returns `undefined` if the data
-   * cannot be read at all. How each part is read is up to the core. */
+   * and bytes as a `Uint8Array`. A payload that cannot be read is `UNREADABLE`. A frame of another version is an object
+   * with its two ids and the key `v`, which can have any value except `undefined` (rule 20). Returns `undefined` if the
+   * data cannot be read at all. How each part is read is up to the core. */
   unpack(data: Data, core: Core): unknown;
 };
 

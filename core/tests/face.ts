@@ -682,7 +682,8 @@ await group("an ether that delivers at once", async () => {
     hanging.code === "gone" && seen.at(-1) === "close gone:closed" && closed.at(-1) === "gone:closed" && left === "gone",
   );
 
-  // The visitor's next frame, which would open its connection, arrives while `unexpose` sends the ended frame.
+  // The next frames of two visitors, which would open their connections, arrive while `unexpose` sends the first ended
+  // frame.
   const called: string[] = [];
   const during: (() => void)[] = []; // what the ether does in its next `send`
   const send = ({ data }: { data: string }): void => {
@@ -691,13 +692,13 @@ await group("an ether that delivers at once", async () => {
   };
   const core = createCore({ ether: { attach: () => {}, send }, extend: { random: () => 49999 } });
   core.expose({ id: "sensor", actions: {}, allow: () => true, onOpen: () => void called.push("onOpen"), onClose: () => void called.push("onClose") });
-  const arrive = (sync: number, ...queue: object[]): void => core["local.receive"]({ data: JSON.stringify({ from: "visitor", to: "sensor", sync, queue }) });
+  const arrive = (sync: number, ...queue: object[]): void => ["alice", "bob"].forEach((from) => core["local.receive"]({ data: JSON.stringify({ from, to: "sensor", sync, queue }) }));
   arrive(0, { index: 1, call: "@enter" });
   await tick();
   during.push(() => arrive(50000));
   core.unexpose("sensor");
   check(
-    "a frame that arrives while unexpose ends its connection does not open the connection: neither onOpen nor onClose is called",
+    "a frame that arrives while unexpose ends its connection, or another visitor's, does not open the connection: neither onOpen nor onClose is called",
     during.length === 0 && called.length === 0 && core.state().connections.size === 0,
   );
 

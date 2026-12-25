@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 // The three packagers that come with the core, each reached through a core's `packager.pack` and `packager.unpack`:
-// a frame that is packed and unpacked comes back, what `unpack` returns for data that is not a frame, and what a core
-// does with it. Then two cores end to end over bytes, and payloads nested to the limit and beyond it, with the default
-// `limits.depth` and with others. The deepest ones have 100,000 levels, more than the engine's stack holds, and are
-// written directly as text and bytes. tests/cbor.ts tests `cbor` against the bytes of the portals library in C.
+// a frame that is packed and unpacked comes back, what `unpack` returns for data that is not a frame and what a core
+// does with it, and what `cbor` returns for a frame of another version. Then two cores end to end over bytes, and
+// payloads nested to the limit and beyond it, with the default `limits.depth` and with others. The deepest ones have
+// 100,000 levels, more than the engine's stack holds, and are written directly as text and bytes. Two groups use a
+// custom packager: one that `depth` does not bind, and one that reports frames of another version. tests/cbor.ts tests
+// `cbor` against the bytes of the portals library in C.
 //
 //   FRAMES_OUT=frames.jsonl node tests/packagers.ts
 //
@@ -103,19 +105,23 @@ await group("cbor", async () => {
   const noFrame: unknown[] = [
     new Uint8Array(),
     ...[[0xf6], [0x00], [0xa0], [0x61, 0x61]].map((bytes) => new Uint8Array(bytes)), // null, a number, a map, a string
-    patched(1, 1), // [1, ...]: the single call of version 0
-    patched(1, 7), // another first item
+    patched(1, 0x20), // a first item of -1
+    patched(1, 0xf6), // a first item of null
     patched(0, 0x82), // an array of two items
     patched(0, 0x9f), // an indefinite-length array
     patched(2, 0x50), // a `from` that is bytes, not a string
     new Uint8Array([0x85, 0x1b, 0, 0, 0, 0, 0, 0, 0, 0, ...begins.subarray(2)]), // a first item of 9 bytes
     begins.subarray(0, 19), // cut short before its `to`
+    new Uint8Array([0x82, 0x04, 0x61, 0x61]), // [4, "a"]: another version, with no `to`
     "not bytes",
   ];
   check(
-    "cbor: unpack gives undefined for bytes that are no frame: no bytes, an item that is not a list, a list that does not start with 0 or 3, has fewer than three items or does not state its length, a `from` or a `to` that is not text, and data that is not bytes",
+    "cbor: unpack returns undefined for bytes that are not a frame: no bytes, an item that is not a list, a list that does not start with an unsigned integer, has fewer than three items or does not state its length, a `from` or a `to` that is not text, and data that is not bytes",
     noFrame.every((one) => core["packager.unpack"](one) === undefined),
   );
+  // Each of these frames is unpacked as it is, and cut after its `to`, although its list states five items.
+  const another = [1, 2, 7].flatMap((first) => [patched(1, first), patched(1, first).subarray(0, 26)].map((bytes) => same(core["packager.unpack"](bytes), { from: VISITOR, to: "sensor", v: first })));
+  check("cbor: for a list that starts with a number other than 0 and 3, which is a frame of another version, unpack returns the two ids, and that number as v, and reads nothing after the ids", another.every(Boolean));
 
   // What a core does with each of them, and with frames whose ids are not valid ids.
   const noIds = [core["packager.pack"]({ ...beginning, from: "" }), core["packager.pack"]({ ...beginning, from: "x".repeat(37) })];
@@ -322,6 +328,43 @@ await group("a custom packager", async () => {
   const sensor = await away.open("sensor");
   check("a custom packager is not bound by depth: with a depth of 4, a payload and a result with 1,000 levels arrive", same(await sensor.call("echo", nested(1000)), nested(1000)));
   ether.sent.forEach(keep);
+});
+
+await group("a custom packager for another version", async () => {
+  /** Stands in for a library whose frames all have the key `v`. To that library, a frame without `v` is of another
+   * version, and this packager reports it with that key. */
+  const later: Packager<string> = {
+    pack: (frame) => JSON.stringify({ ...frame, v: 2 }),
+    unpack: (text) => {
+      const { v, ...frame } = JSON.parse(text);
+      return v === 2 ? frame : { from: frame.from, to: frame.to, v: 1 };
+    },
+  };
+  /** Lets a visitor enter a host over one link that is not shared, and returns how `open` ends and how many frames the
+   * two cores send. `deliver` runs the function that delivers a frame. The link carries at most 20 frames, because no
+   * timer fires while two cores respond to each other without a pause. */
+  const meeting = async (deliver: (run: () => void) => void, ...packagers: Packager<string>[]): Promise<string> => {
+    const sent: string[] = [];
+    const [home, away]: Core[] = packagers.map((packager, place) => {
+      const send = ({ data }: { data: string }): void => {
+        if (sent.push(data) <= 20) deliver(() => [away, home][place]["local.receive"]({ data }));
+      };
+      return createCore({ ether: { attach: () => {}, send }, packager, extend: { random: counting() } });
+    });
+    home.expose({ id: "sensor", actions: {}, allow: () => true });
+    const opening = watch(away.open("sensor"));
+    await tick();
+    for (const data of sent) if (!("v" in JSON.parse(data))) keep(data);
+    return `${opening.code}, ${sent.length} frames, ${home.state().connections.size + away.state().connections.size} connections`;
+  };
+  for (const [when, deliver] of [["in a microtask", queueMicrotask], ["inside ether.send", (run: () => void) => run()]] as const) {
+    const met = [await meeting(deliver, json, later), await meeting(deliver, later, json)];
+    const wrong = met.filter((one) => one !== "failed, 4 frames, 0 connections");
+    check(
+      `a custom packager reports a frame of another version with the key v: when a visitor enters a host of another version, over an ether that delivers ${when}, open rejects with failed, and both sides stop after 4 frames${wrong.length === 0 ? "" : `, but it is ${wrong.join("; ")}`}`,
+      wrong.length === 0,
+    );
+  }
 });
 
 // ── 100,000 levels ────────────────────────────────────────────────────────────
