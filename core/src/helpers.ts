@@ -8,13 +8,8 @@ import type { Actions, EntryContent, ErrorCode, Failure, Limits } from "./types.
 /** The largest number in a frame (rule 12). */
 export const TOP = 4294967295;
 
-/** How many arrays and maps a payload can hold inside each other, as in the portals libraries in C, Rust and Swift. An
- * entry is packed again each time it is resent, and the stack that one level uses varies at run time, so the limit is
- * far below what the stack holds. */
-export const LEVELS = 64;
-
-/** The default limits. */
-export const LIMITS: Limits = { connections: 64, entries: 256, frame: 1048576, quiet: 60000 };
+/** The default limits. The default `depth` is the same as in the portals libraries in C, Rust and Swift. */
+export const LIMITS: Limits = { connections: 64, entries: 256, frame: 1048576, depth: 64, quiet: 60000 };
 
 /** The five error codes, in the order of their numbers in bytes: `denied` is 1, `timeout` is 5. */
 export const CODES: readonly unknown[] = ["denied", "unknown", "failed", "gone", "timeout"];

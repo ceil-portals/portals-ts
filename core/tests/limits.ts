@@ -4,7 +4,7 @@
 // The limits of a core, one by one: what happens at a limit, and just below it. In most tests, the test acts as the
 // ether: it passes a core hand-written frames, and reads what the core sends. A visitor becomes quiet when the test sets
 // the time of its latest frame back in the record, so nothing waits for that. The others connect two cores by a local
-// ether.
+// ether. The packagers apply `depth`, so tests/packagers.ts tests what happens at that limit.
 //
 //   FRAMES_OUT=frames.jsonl node tests/limits.ts
 //
@@ -19,7 +19,7 @@ import { check, codeOf, counting, finish, group, keep, tick, watch } from "./sup
 type SentEntry = { index: number; call?: string; reply?: number; payload?: unknown; error?: { code: string } };
 type Sent = { from: string; to: string; sync: number; queue: SentEntry[]; error?: { code: string } };
 
-const DEFAULTS = { connections: 64, entries: 256, frame: 1048576, quiet: 60000 };
+const DEFAULTS = { connections: 64, entries: 256, frame: 1048576, depth: 64, quiet: 60000 };
 const encoder = new TextEncoder();
 const ethers: LocalEther[] = [];
 
@@ -122,7 +122,13 @@ await group("the option", () => {
     wrong.every(([name, value]) => made({ [name]: value }) === `TypeError: limits.${name} must be a number of at least ${name === "frame" ? 256 : 1}, or Infinity`),
   );
   const off = made({ connections: Infinity, entries: Infinity, frame: Infinity, quiet: Infinity });
-  check("every limit can be Infinity", Object.values(off as Limits).join() === "Infinity,Infinity,Infinity,Infinity");
+  check("every limit except depth can be Infinity", Object.values(off as Limits).join() === "Infinity,Infinity,Infinity,64,Infinity");
+  const wrongDepths = [0, -1, 0.5, 512.5, 513, Infinity, NaN, "5"];
+  check(
+    "a depth that is not a number from 1 to 512 throws a TypeError that states the range, and 1 and 512 are accepted",
+    wrongDepths.every((depth) => made({ depth: depth as number }) === "TypeError: limits.depth must be a number from 1 to 512") &&
+      [1, 512].every((depth) => same(made({ depth }), { ...DEFAULTS, depth })),
+  );
 });
 
 await group("a replaced state", async () => {

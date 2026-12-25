@@ -155,7 +155,7 @@ export type Connection = {
  * `limits` has the default ones. */
 export type State = { exposed: Map<string, Exposed>; connections: Map<string, Connection>; attached?: boolean; limits?: Limits };
 
-/** The limits of a core. `Infinity` switches a limit off. */
+/** The limits of a core. `Infinity` switches a limit off, except `depth`, which has a maximum. */
 export type Limits = {
   /** The largest number of visitors at the same time, and the largest number of visits. */
   readonly connections: number;
@@ -165,6 +165,9 @@ export type Limits = {
   readonly entries: number;
   /** The largest frame: a string in characters, a `Uint8Array` in bytes. Other data is not measured. */
   readonly frame: number;
+  /** The largest number of arrays and maps that a payload can have inside each other, from 1 to 512. The packagers
+   * `json`, `jsonBytes` and `cbor` apply it. A custom packager is not bound by it. */
+  readonly depth: number;
   /** The time without a frame, in milliseconds, after which a host may end a visitor's connection to accept another visitor. */
   readonly quiet: number;
 };

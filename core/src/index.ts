@@ -36,7 +36,7 @@ const functionsOf = <Name extends string, Part extends object>(name: Name, part:
 };
 
 /** Creates a core over one ether. The ether carries what the packager returns: with no packager, `json` text. A limit
- * that is omitted has its default. Throws on a limit that is not a number, or is too small. */
+ * that is omitted has its default. Throws on a limit that is not a number, is too small or is too large. */
 export function createCore<Data>(options: { ether: Ether<Data>; packager: Packager<Data>; extend?: Extend; limits?: Partial<Limits> }): Core;
 export function createCore(options: { ether: Ether<string>; extend?: Extend; limits?: Partial<Limits> }): Core;
 export function createCore({ ether, packager = json, extend, limits: custom }: { ether: Ether; packager?: Packager; extend?: Extend; limits?: Partial<Limits> }): Core {
@@ -45,7 +45,12 @@ export function createCore({ ether, packager = json, extend, limits: custom }: {
     for (const name of Object.keys(LIMITS) as (keyof Limits)[]) {
       // A frame of 256 has room for the reply `failed`, which a call gets when its result does not fit (rule 17).
       const least = name === "frame" ? 256 : 1;
-      if (typeof limits[name] !== "number" || !(limits[name] >= least)) throw new TypeError(`limits.${name} must be a number of at least ${least}, or Infinity`);
+      // `cbor` reads and writes a payload recursively, and `JSON.stringify` may do so too. An entry is packed again each
+      // time it is resent, and the stack that one level uses varies at run time, so the largest depth is far below what
+      // the stack holds.
+      const most = name === "depth" ? 512 : Infinity;
+      if (typeof limits[name] !== "number" || !(limits[name] >= least && limits[name] <= most))
+        throw new TypeError(`limits.${name} must be a number ${most === Infinity ? `of at least ${least}, or Infinity` : `from ${least} to ${most}`}`);
     }
   // Everything that the core remembers. The member `state` returns it. A core that has only been created receives
   // nothing from the medium: its first `expose` or `open` attaches the ether.

@@ -27,8 +27,8 @@
 //
 // Strings are UTF-8. An invalid UTF-8 byte is read as U+FFFD, and a string with a lone surrogate cannot be packed.
 
-import type { Entry, Failure, Frame, Packager } from "../types.ts";
-import { CODES, isNumber, isObject, LEVELS, UNREADABLE } from "../helpers.ts";
+import type { Core, Entry, Failure, Frame, Packager } from "../types.ts";
+import { CODES, isNumber, isObject, LIMITS, UNREADABLE } from "../helpers.ts";
 
 // The major types of the items that frames and payloads are made of, and the simple values among them.
 const UINT = 0, NEGATIVE = 1, BYTES = 2, TEXT = 3, LIST = 4, MAP = 5, SIMPLE = 7;
@@ -226,7 +226,7 @@ const half = (bits: number): number => {
 
 /** Reads the next item of a payload as plain data. An integer takes up to 9 bytes, and a float 16, 32 or 64 bits. It
  * throws on anything else: a tag, another simple value, an indefinite-length item, a map with a key that is not a
- * string, an array or a map inside more than `levels` others, or bytes that end too soon. */
+ * string, more than `levels` arrays and maps inside each other, or bytes that end too soon. */
 const valueOf = (r: Reader, levels: number): unknown => {
   const item = headOf(r);
   if (!item) throw new TypeError("expected a definite-length item");
@@ -241,7 +241,7 @@ const valueOf = (r: Reader, levels: number): unknown => {
     // The bytes are copied. The `slice` of a Node `Buffer` copies nothing.
     return major === BYTES ? new Uint8Array(bytes) : decoder.decode(bytes);
   }
-  if (levels === 0 && (major === LIST || major === MAP)) throw new TypeError("the payload is nested too deep");
+  if (levels < 1 && (major === LIST || major === MAP)) throw new TypeError("the payload is nested too deep");
   if (major === LIST) {
     const list: unknown[] = [];
     while (list.length < n) list.push(valueOf(r, levels - 1));
@@ -268,13 +268,13 @@ const valueOf = (r: Reader, levels: number): unknown => {
 
 /** Reads the payload wrapped in the next item: `{ payload }`, `{}` for a wrapper of zero bytes, which holds no
  * payload, or `null` if the item is not a wrapper. A wrapper holds one value, and nothing after it. */
-const payloadOf = (r: Reader): { payload?: unknown } | null => {
+const payloadOf = (r: Reader, depth: number): { payload?: unknown } | null => {
   const bytes = span(r, BYTES);
   if (bytes === null) return null;
   if (bytes.length === 0) return {};
   const inner: Reader = { bytes, at: 0 };
   try {
-    const payload = valueOf(inner, LEVELS);
+    const payload = valueOf(inner, depth);
     return { payload: inner.at === bytes.length ? payload : UNREADABLE };
   } catch {
     return { payload: UNREADABLE }; // not one of the kinds a payload is made of, or nested too deep
@@ -283,19 +283,19 @@ const payloadOf = (r: Reader): { payload?: unknown } | null => {
 
 /** Reads an entry from the bytes it was wrapped in. A call's second item is a string, and a reply's is not. Bytes that
  * follow the list are not items of it, so an item that the list does not have cannot be read. */
-const entryOf = (bytes: Uint8Array): unknown => {
+const entryOf = (bytes: Uint8Array, depth: number): unknown => {
   const r: Reader = { bytes, at: 0 };
   const items = read(r, LIST), index = read(r, UINT);
   if (!items || index === null) return null;
   if (items > 1 && r.at < bytes.length && bytes[r.at] >> 5 === TEXT) {
-    const call = textOf(r), payload = items > 2 ? payloadOf(r) : {};
+    const call = textOf(r), payload = items > 2 ? payloadOf(r, depth) : {};
     return call === null || payload === null ? { index, error: null } : { index, call, ...payload };
   }
   const reply = items > 1 ? read(r, UINT) : null;
   if (reply === null) return { index, error: null };
   const code = items > 2 ? read(r, UINT) : null;
   if (code === 0) {
-    const payload = items > 3 ? payloadOf(r) : {};
+    const payload = items > 3 ? payloadOf(r, depth) : {};
     return payload === null ? { index, reply, error: null } : { index, reply, ...payload };
   }
   const message = items > 3 ? textOf(r) : undefined;
@@ -305,16 +305,17 @@ const entryOf = (bytes: Uint8Array): unknown => {
 
 /** Reads the entries of a connection frame: as many as it declares, for as long as its bytes last. An entry that is
  * not a byte string cannot be skipped over: it is `null`, and the last one read. */
-const entriesOf = (r: Reader, count: number): unknown[] => {
+const entriesOf = (r: Reader, count: number, depth: number): unknown[] => {
   const queue: unknown[] = [];
   while (queue.length < count && r.at >= 0 && r.at < r.bytes.length) {
     const bytes = span(r, BYTES);
-    queue.push(bytes === null ? null : entryOf(bytes));
+    queue.push(bytes === null ? null : entryOf(bytes, depth));
   }
   return queue;
 };
 
-const unpack = (bytes: Uint8Array): unknown => {
+/** Reads a frame. The default limits apply without a core, and with a core whose state has none. */
+const unpack = (bytes: Uint8Array, core?: Core): unknown => {
   if (!(bytes instanceof Uint8Array)) return undefined;
   const r: Reader = { bytes, at: 0 };
   const items = read(r, LIST), which = read(r, UINT), from = textOf(r), to = textOf(r);
@@ -326,7 +327,8 @@ const unpack = (bytes: Uint8Array): unknown => {
     return { from, to, error };
   }
   const sync = items > 3 ? read(r, UINT) : null, count = items > 4 ? read(r, LIST) : null;
-  return { from, to, sync, queue: count === null ? null : entriesOf(r, count) };
+  const { depth } = core?.state().limits ?? LIMITS;
+  return { from, to, sync, queue: count === null ? null : entriesOf(r, count, depth) };
 };
 
 /** Frames as the bytes of the portals library in C. */

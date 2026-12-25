@@ -57,7 +57,7 @@ attic, as alice asked
 | `ether` | How frames travel over your medium. See [An ether](#an-ether) |
 | `packager` | How a frame is represented as data. Default: `json`. See [A packager](#a-packager) |
 | `extend` | Replaces or adds any member of the core. See [`extend`](#extend) |
-| `limits` | How many connections and unacknowledged entries the core can have, and how long a frame can be. See [Limits](#limits) |
+| `limits` | How many connections and unacknowledged entries the core can have, how long a frame can be, and how deep a payload can be nested. See [Limits](#limits) |
 
 The core sends automatically, in a microtask, as soon as the code that is running now finishes: one frame for each connection that has something to send. Calls made before then travel in one frame.
 
@@ -140,7 +140,7 @@ const order = await shop.call("checkout", { card: "tok_81" }, { timeout: 3000 })
 sensor.close();
 ```
 
-`call(action, payload, { timeout })` returns a promise that resolves to the action's result. Without a `timeout`, the call waits for its reply indefinitely. The payload can be any value that the packager can carry: any JSON value with `json`, and plain data and bytes with `cbor`, with at most 64 arrays and maps inside each other. No payload and `null` are distinct: an action that is called with no payload receives `undefined`, and a call to an action that returns nothing resolves to `undefined`.
+`call(action, payload, { timeout })` returns a promise that resolves to the action's result. Without a `timeout`, the call waits for its reply indefinitely. The payload can be any value that the packager can carry: any JSON value with `json`, and plain data and bytes with `cbor`. By default, it can have at most 64 arrays and maps inside each other. To change this, set the [limit](#limits) `depth`. No payload and `null` are distinct: an action that is called with no payload receives `undefined`, and a call to an action that returns nothing resolves to `undefined`.
 
 The payload is copied when `call` is made, so later changes to it do not change what is sent. If the payload cannot be packed, or is too long for a frame, `call` rejects with a `TypeError`, and the connection is unchanged. If an action returns a value that cannot be packed, or is too long, the call is replied to with `failed`. `call` also rejects with `failed`, and sends nothing, while too many of your calls in the connection wait for a reply. See [Limits](#limits).
 
@@ -179,7 +179,7 @@ const actions = {
 
 ## Limits
 
-A core limits how much other programs can make it store, and how long a frame can be. Every limit has a default, and you can set each one:
+A core limits how much other programs can make it store, how long a frame can be, and how deep a payload can be nested. Every limit has a default, and you can set each one:
 
 ```ts
 const core = createCore({ ether, limits: { connections: 1000, frame: 65536 } });
@@ -190,9 +190,10 @@ const core = createCore({ ether, limits: { connections: 1000, frame: 65536 } });
 | `connections` | 64 | How many visitors the core can have at the same time, for all the names that it exposes together. It can also have that many visits, which are counted separately |
 | `entries` | 256 | The limit in one connection for each of three numbers: the core's calls that wait for a reply, its unacknowledged entries, which are its calls and replies, and, if it is the host, the visitor's calls that run at the same time. An entry is acknowledged when a frame from the other side confirms that it arrived |
 | `frame` | 1048576 | The length of the longest frame: in characters if the packager returns a string, as `json` does, and in bytes if it returns a `Uint8Array`, as `jsonBytes` and `cbor` do. Other data is not measured |
+| `depth` | 64 | How many arrays and maps a payload can have inside each other. The packagers `json`, `jsonBytes` and `cbor` apply this limit. A custom packager is not bound by it |
 | `quiet` | 60000 | For how many milliseconds a visitor must have been quiet before another visitor can get its slot. A visitor is quiet while no frame from it arrives |
 
-`Infinity` switches a limit off. `createCore` throws a `TypeError` for a limit that is not a number or is too small. The smallest value is 256 for `frame` and 1 for the others.
+`Infinity` switches a limit off, except `depth`. Its largest value is 512, because packing and unpacking nested data uses the stack of the JavaScript engine, which is limited. `createCore` throws a `TypeError` for a limit that is not a number, is too small or is too large. The smallest value is 256 for `frame` and 1 for the others.
 
 What happens at each limit:
 
@@ -203,11 +204,13 @@ What happens at each limit:
 - **A visitor calls, and `entries` of the host's entries in the connection are unacknowledged.** The host defers the call. The visitor's next frame acknowledges those entries and carries the call again. The replies to running calls are always queued, so a host has at most twice `entries` unacknowledged entries in a connection. A visitor accepts and runs every call from its host, so `entries` does not limit how many replies it queues.
 - **A frame that arrives is longer than `frame`.** The core drops it without unpacking it, as if the frame had been lost.
 - **The entries to send do not fit in one frame.** The frame carries the oldest ones, and the others follow when those are acknowledged. An entry that does not fit in a frame by itself is not queued: `call` rejects with a `TypeError`, and a call whose result is too long is replied to with `failed`.
+- **A payload has more than `depth` arrays and maps inside each other.** Only its call fails, and the connection stays open. The core does not send such a payload: `call` rejects with a `TypeError`, and a call with such a result is replied to with `failed`. When one arrives in a call, the core replies with `failed`, and the action does not run. When one arrives in a reply, the call that waits for it rejects with `failed`.
 
 What to consider when you set them:
 
 - A quiet visitor keeps its slot until another visitor needs it. A visitor is also quiet when it has nothing to send, or waits for the reply to a long call, unless its ether polls, as the client side of [`@ceil-portals/http`](../http/README.md) does. When its connection has ended, it can enter again.
 - Set the same `frame` on both sides. If one side has a larger value, it can send a frame that the other side drops every time, and the entries in it never arrive. The portals library in C reads each frame into a buffer of a fixed size. To communicate with a program that uses it, set `frame` to the size of that buffer.
+- Set the same `depth` on both sides too. If one side has a larger value, it can send a payload that the other side cannot read, and that call fails. The default is the same as in the portals libraries in C, Rust and Swift. The reply to `@describe` has up to 3 arrays and maps inside each other, so `describe` can fail if `depth` is less than 3 on either side.
 - A call counts toward `entries` until its reply arrives or its `timeout` ends it, and an action that waits for its visitor, with `await caller.call(...)`, counts as a running call. So pass a `timeout` if the other side may never reply.
 
 ## Pluggable parts
@@ -228,13 +231,13 @@ A packager is two members, `core["packager.pack"]` and `core["packager.unpack"]`
 
 Both ends of a link must use the same packager. Use `cbor` to talk with a program that runs the portals library in C, such as the firmware of a small device. Use `json` or `jsonBytes` to talk with one that sends JSON text, as a core over HTTP does by default. You can also write your own packager: an object with the two functions described below, `pack` and `unpack`, passed to `createCore` as `packager`.
 
-`json` writes a payload as `JSON.stringify` does. It rejects only three kinds of payload: one that is nested too deep, as described below, one that `JSON.stringify` rejects, such as a `bigint` or a value with a circular reference, and one that `JSON.stringify` turns into nothing, such as a function. Other values that are not JSON change on the way, with no error: a `Uint8Array` arrives as an object keyed by its indexes, a `Date` as a string, a `Map` as an empty object, `NaN` as `null`, `undefined` in an array as `null`, and a function inside an object is omitted. To carry bytes, use `cbor`.
+`json` writes a payload as `JSON.stringify` does. It rejects only three kinds of payload: one that is nested deeper than the [limit](#limits) `depth` allows, one that `JSON.stringify` rejects, such as a `bigint` or a value with a circular reference, and one that `JSON.stringify` turns into nothing, such as a function. Other values that are not JSON change on the way, with no error: a `Uint8Array` arrives as an object keyed by its indexes, a `Date` as a string, a `Map` as an empty object, `NaN` as `null`, `undefined` in an array as `null`, and a function inside an object is omitted. To carry bytes, use `cbor`.
 
 `pack(frame)` returns the data of an entire frame. A frame is `{ from, to, sync, queue: [entry, ...] }` or `{ from, to, error: { code, message } }`, and an entry is `{ index, call, payload }`, `{ index, reply, payload }` or `{ index, reply, error }`. A payload of `undefined` means no payload, and `null` is a value in its own right.
 
 `unpack(data)` returns the frame as plain data: objects with their own keys, arrays, strings, numbers, `true`, `false` and `null`, and, with `cbor`, bytes as a `Uint8Array`. If the data cannot be read at all, such as a string that is not JSON, bytes that are not UTF-8, or bytes that are not a `cbor` frame, it returns `undefined`. If only the payload of an entry cannot be read, it returns the entry with `UNREADABLE`, a symbol that this package exports, as its payload. The core accepts such an entry, and only its call fails: the action is not called, and the reply is `failed`. If the entry is a reply, the call that waits for it rejects with `failed`.
 
-With each of the three packagers above, a payload can hold at most 64 arrays and maps inside each other, the same limit as in the portals libraries in C, Rust and Swift. A payload that is nested deeper is `UNREADABLE`. So `call` rejects such a payload with a `TypeError`, and a call whose result is nested too deep is replied to with `failed`.
+With each of the three packagers above, a payload that is nested deeper than the core's [limit](#limits) `depth` allows is `UNREADABLE`. So `call` rejects such a payload with a `TypeError`, and a call whose result is nested too deep is replied to with `failed`. `depth` has no effect on a custom packager. Its two functions receive the core as their second argument, like every member, and can read the limits from `core.state()`.
 
 Apart from this limit, a packager does not validate what it unpacks. The core unpacks each arriving frame once, and decides itself how each part is read: it drops data that is not a frame, and it reads an entry in full only when that entry is the next one to accept. The core also unpacks a frame that it has just packed. When it queues an entry of its own, it packs a frame around that entry and unpacks it again, to copy the entry, to detect a value that cannot be packed, and to measure the frame.
 
@@ -409,7 +412,7 @@ console.log(attached); // true from the core's first `expose` or `open` until `c
 
 A connection is one plain record, and the members change it in place. It holds everything about the connection: its key, the two ids, whether this side is the host, the indexes, the unacknowledged entries, the calls that wait for a reply, the number of running calls, the time of the visitor's latest frame, its link, the sender whose frames it accepts, and the other side as the caller. A connection lasts for as long as `connections` holds its record. A member that receives a record checks that it is still there before going on, and a call through a record that is not there rejects with `gone`.
 
-Replace `state` through `extend` to keep the state yourself. Your state may start without `attached`: the core treats that as not attached, and sets `attached` itself. The option `limits` of `createCore` has no effect on your state: it has its own `limits`, or the defaults if it has none. A record holds functions, the resolve and reject functions of promises, and your own actions, so it cannot be written to disk as it is.
+Replace `state` through `extend` to keep the state yourself. Your state may start without `attached`: the core treats that as not attached, and sets `attached` itself. The option `limits` of `createCore` has no effect on your state: it has its own `limits`, or the defaults if it has none. The core does not check these, so keep each one in the range that [Limits](#limits) states. A record holds functions, the resolve and reject functions of promises, and your own actions, so it cannot be written to disk as it is.
 
 ## Not included
 
@@ -454,7 +457,7 @@ Each file prints a line for each check and ends with `PASS, n checks` or `FAIL, 
 | `tests/paradigm.ts` | The test cases of the portals paradigm, which every portals library is tested against: each valid frame is read from its text, and is packed to exactly its bytes and unpacked from them; no invalid frame is accepted; each byte string that is not a frame is dropped |
 | `tests/face.ts` | The code that you write, end to end, over the local ether |
 | `tests/extend.ts` | Members replaced, wrapped and added, members with a dot in their names, a custom state, and a core driven manually |
-| `tests/packagers.ts` | `json`, `jsonBytes` and `cbor`: a frame packed and unpacked, data that is not a frame, two cores end to end over bytes, and payloads nested to the limit and beyond it |
+| `tests/packagers.ts` | `json`, `jsonBytes` and `cbor`: a frame packed and unpacked, data that is not a frame, two cores end to end over bytes, and payloads nested to the limit and beyond it, with several values of `depth` and with up to 100,000 levels |
 | `tests/cbor.ts` | `cbor` against the bytes of the C library: frames that two programs using it sent each other, payloads of every kind, and what a core does with a part that it cannot read |
 | `tests/lossy.ts` | Many calls each way while frames are lost, duplicated and reordered on their way to a local ether, and unacknowledged entries are resent |
 | `tests/mutated.ts` | Data that is almost a frame: the paradigm's test cases with flipped bits, cut, with changed lengths, with inserted bytes, and joined. For 5,000 of them per packager, it compares what `unpack` returns, and what a core does, with what the paradigm defines |

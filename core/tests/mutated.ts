@@ -37,7 +37,7 @@ const isNumber = (value: unknown, low: number): value is number => Number.isInte
 // ── a second reader of the bytes ──────────────────────────────────────────────
 
 const UINT = 0, NEGATIVE = 1, BYTES = 2, TEXT = 3, LIST = 4, MAP = 5, SIMPLE = 7;
-/** How many arrays and maps a payload can hold inside each other. */
+/** How many arrays and maps a payload can have inside each other with the default limits. */
 const LEVELS = 64;
 
 /** An item outside a payload: its major type, the number in its head, the content of a string, and where it ends. */
