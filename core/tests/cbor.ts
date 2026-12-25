@@ -3,35 +3,35 @@
 
 // `cbor` against the bytes of the portals library in C: every frame that two programs using it, a host and a visitor,
 // sent each other in one run, unpacked to frames written out by hand, and packed back to the same bytes. Then payloads
-// of every kind, and what a portal does with bytes that have a part it cannot read: the test acts as the ether, and
-// passes a portal hand-written frames as bytes.
+// of every kind, and what a core does with bytes that have a part it cannot read: the test acts as the ether, and
+// passes a core hand-written frames as bytes.
 //
 //   FRAMES_OUT=frames.jsonl node tests/cbor.ts
 //
-// also appends every frame that a portal sent to the file, one per line, as JSON text.
+// also appends every frame that a core sent to the file, one per line, as JSON text.
 
-import { cbor, createPortal, type Ether, type Extension, type Portal } from "../src/index.ts";
+import { cbor, createCore, type Ether, type Extension, type Core } from "../src/index.ts";
 import { check, drawn, finish, group, keep, tick, watch } from "./support/harness.ts";
 
 const same = (one: unknown, other: unknown): boolean => JSON.stringify(one) === JSON.stringify(other);
 const hexOf = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 const bytesOf = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
 
-/** A portal over `cbor` whose ether is the test: what it sends waits in `sent`, and is recorded as JSON text. */
+/** A core over `cbor` whose ether is the test: what it sends waits in `sent`, and is recorded as JSON text. */
 const node = (extend: Extension = {}) => {
   const sent: Uint8Array[] = [];
   const ether: Ether<Uint8Array> = {
-    etherAttach: () => {},
-    etherSend: ({ data }) => {
+    attach: () => {},
+    send: ({ data }) => {
       sent.push(data);
-      keep(JSON.stringify(portal.unpack(data)));
+      keep(JSON.stringify(core["packager.unpack"](data)));
     },
   };
-  const portal: Portal = createPortal({ ether, packager: cbor, extend });
-  return { portal, sent };
+  const core: Core = createCore({ ether, packager: cbor, extend });
+  return { core, sent };
 };
 
-const { portal } = node();
+const { core } = node();
 
 // ── the frames of the C library ───────────────────────────────────────────────
 
@@ -83,9 +83,9 @@ const C_FRAMES: [string, object][] = [
 ];
 
 await group("the frames of the C library", () => {
-  const read = C_FRAMES.filter(([hex, frame]) => same(portal.unpack(bytesOf(hex)), frame));
+  const read = C_FRAMES.filter(([hex, frame]) => same(core["packager.unpack"](bytesOf(hex)), frame));
   check(`the example of the paradigm and C's ${C_FRAMES.length - 1} different frames unpack to the frames written out by hand`, read.length === C_FRAMES.length);
-  const written = C_FRAMES.filter(([hex, frame]) => hexOf(portal.pack(frame as never) as Uint8Array) === hex);
+  const written = C_FRAMES.filter(([hex, frame]) => hexOf(core["packager.pack"](frame as never) as Uint8Array) === hex);
   check("those frames, packed, are the very bytes that C wrote", written.length === C_FRAMES.length);
 });
 
@@ -103,13 +103,13 @@ const list = (...items: string[]): string => head(4, items.length) + items.join(
 
 /** The frame of a call whose payload is these bytes: [0, "a", "b", 0, [<[1, "c", <payload>]>]]. */
 const carrying = (payload: string): string => list(uint(0), text("a"), text("b"), uint(0), list(wrap(list(uint(1), text("c"), wrap(payload)))));
-const payloadIn = (hex: string): unknown => (portal.unpack(bytesOf(hex)) as { queue: { payload?: unknown }[] }).queue[0].payload;
+const payloadIn = (hex: string): unknown => (core["packager.unpack"](bytesOf(hex)) as { queue: { payload?: unknown }[] }).queue[0].payload;
 const alike = (one: unknown, other: unknown): boolean =>
   one instanceof Uint8Array ? other instanceof Uint8Array && hexOf(one) === hexOf(other) : typeof one === "number" ? Object.is(one, other) : same(one, other);
 /** The values that pack to these bytes, and unpack from them unchanged. */
 const kept = (table: [unknown, string][]): unknown[] =>
   table.filter(([value, hex]) => {
-    const packed = portal.pack({ from: "a", to: "b", sync: 0, queue: [{ index: 1, call: "c", payload: value }] }) as Uint8Array;
+    const packed = core["packager.pack"]({ from: "a", to: "b", sync: 0, queue: [{ index: 1, call: "c", payload: value }] }) as Uint8Array;
     return hexOf(packed) === carrying(hex) && alike(payloadIn(carrying(hex)), value);
   });
 
@@ -131,6 +131,37 @@ await group("payloads", () => {
   ];
   check("texts in UTF-8, true, false, null, lists, maps with text keys and bytes come back as they were", kept(others).length === others.length);
 
+  // The bytes are read back without the hex of the checks above, which would take long for almost a megabyte.
+  const pack = (payload: unknown): Uint8Array => core["packager.pack"]({ from: "a", to: "b", sync: 0, queue: [{ index: 1, call: "c", payload }] }) as Uint8Array;
+  const long = [23, 24, 255, 256, 65535, 65536, 900000].map((length) => Uint8Array.from({ length }, (_, at) => at % 251));
+  const back = long.map((bytes) => (core["packager.unpack"](pack(bytes)) as { queue: { payload?: unknown }[] }).queue[0].payload);
+  check(
+    "bytes of a length at which their head or the head of a wrapper gets longer come back as they were, and so do 900,000 of them",
+    long.every((bytes, place) => back[place] instanceof Uint8Array && same(Array.from(bytes), Array.from(back[place]))),
+  );
+  // The string in front moves the items after it by one byte at a time, so each of them ends exactly at the end of
+  // the array that `pack` writes into for one of the lengths.
+  const items = [0.5, -1.25, 1e300, 23, 24, 255, 256, 65536, 4294967296, -1, "é", new Uint8Array([1, 2, 3]), [0.25], { key: 0.75 }];
+  const moved = Array.from({ length: 300 }, (_, length) => ["x".repeat(length), ...items]);
+  check(
+    "numbers, strings, bytes, arrays and maps come back as they were at every offset in the array that pack writes into",
+    moved.every((payload) => same((core["packager.unpack"](pack(payload)) as { queue: { payload?: unknown }[] }).queue[0].payload, payload)),
+  );
+  /** Packs this payload 20 times, and returns the shortest time in milliseconds. */
+  const shortest = (payload: unknown): number =>
+    Math.min(
+      ...Array.from({ length: 20 }, () => {
+        const start = performance.now();
+        pack(payload);
+        return performance.now() - start;
+      }),
+    );
+  check("a payload of 900,000 bytes, or of a string of that length, is packed in less than 5 milliseconds", shortest(long[6]) < 5 && shortest("x".repeat(900000)) < 5);
+  const numbers = Array.from({ length: 100000 }, (_, at) => at);
+  const start = performance.now();
+  pack(numbers);
+  check("the time to pack a list grows with its length, and not with the square of it: 100,000 numbers take less than half a second", performance.now() - start < 500);
+
   const read: [string, unknown][] = [
     ["f93c00", 1], ["f9c400", -4], ["f90001", 2 ** -24], ["f97c00", Infinity], ["f97e00", NaN], ["fa47c35000", 100000], ["fa3fc00000", 1.5],
     ["1800", 0], ["1b0000000000000005", 5], ["1bffffffffffffffff", 2 ** 64], ["3bffffffffffffffff", -(2 ** 64)],
@@ -140,7 +171,7 @@ await group("payloads", () => {
     read.every(([hex, value]) => alike(payloadIn(carrying(hex)), value)),
   );
 
-  const left = payloadIn(hexOf(portal.pack({ from: "a", to: "b", sync: 0, queue: [{ index: 1, call: "c", payload: { a: 1, b: undefined } }] }) as Uint8Array));
+  const left = payloadIn(hexOf(core["packager.pack"]({ from: "a", to: "b", sync: 0, queue: [{ index: 1, call: "c", payload: { a: 1, b: undefined } }] }) as Uint8Array));
   const proto = payloadIn(carrying("a1695f5f70726f746f5f5f01")) as object;
   check(
     'a key whose value is undefined is left out, as JSON leaves it out, and a key such as "__proto__" is a key of its own',
@@ -149,7 +180,7 @@ await group("payloads", () => {
 
   const refused = [[undefined], [1, , 3], () => 1, Symbol("s"), 10n, "\ud800", { ["\udc00"]: 1 }].filter((payload) => {
     try {
-      portal.pack({ from: "a", to: "b", sync: 0, queue: [{ index: 1, call: "c", payload }] });
+      core["packager.pack"]({ from: "a", to: "b", sync: 0, queue: [{ index: 1, call: "c", payload }] });
       return false;
     } catch (thrown) {
       return thrown instanceof TypeError;
@@ -158,21 +189,21 @@ await group("payloads", () => {
   check("what is not plain data cannot be packed: undefined in a list, a function, a symbol, a bigint, half of a pair of surrogates", refused.length === 7);
 });
 
-// ── what a portal does with a part that it cannot read ────────────────────────
+// ── what a core does with a part that it cannot read ────────────────────────
 // The host "sensor" counts from 50000, so the frames of the visitor that it accepted carry the sync 50000.
 
 const VISITOR = "3a1aa6e23fe54021";
 let bumps = 0;
 
 type Sent = { sync?: number; queue?: { index: number; reply?: number; payload?: unknown }[]; error?: { code: string } };
-/** What a portal has sent since the last call, unpacked. */
-const out = (from: { sent: Uint8Array[] }): Sent[] => from.sent.splice(0).map((data) => portal.unpack(data) as Sent);
+/** What a core has sent since the last call, unpacked. */
+const out = (from: { sent: Uint8Array[] }): Sent[] => from.sent.splice(0).map((data) => core["packager.unpack"](data) as Sent);
 /** The code of each ended frame, and an empty string for a connection frame. */
 const ended = (frames: Sent[]): string => frames.map((frame) => frame.error?.code ?? "").join();
 
-/** Passes hand-written frames to a portal, one at a time, and waits for what they trigger. */
-const hand = async (to: { portal: Portal }, ...frames: string[]): Promise<void> => {
-  for (const frame of frames) to.portal.receive({ data: bytesOf(frame) });
+/** Passes hand-written frames to a core, one at a time, and waits for what they trigger. */
+const hand = async (to: { core: Core }, ...frames: string[]): Promise<void> => {
+  for (const frame of frames) to.core["local.receive"]({ data: bytesOf(frame) });
   await tick();
 };
 
@@ -184,7 +215,7 @@ const bump = (index: number): string => list(uint(index), text("bump"));
  * connections ended. */
 const sensor = async () => {
   const s = { ...node({ random: () => 49999 }), closed: [] as string[] };
-  s.portal.expose({
+  s.core.expose({
     id: "sensor",
     actions: { bump: () => ++bumps, echo: (payload) => payload },
     allow: () => true,
@@ -230,8 +261,6 @@ await group("an entry that cannot be read", async () => {
     "820364", // cut short inside its wrapper: [3, a string of 4 bytes that are not there
     list(uint(3), list()), // a second item that is neither a string nor a number
     list(uint(3), text("echo"), uint(1)), // a payload that is not wrapped
-    ...["c100", "f7", "f0", "9f01ff", "0102", "a10102", "8201"].map((payload) => list(uint(3), text("echo"), wrap(payload))), // a tag, undefined, another
-    // simple value, an indefinite-length array, two values, a key that is a number, a value cut short
     list(uint(3), uint(1), text("x")), // a reply whose code is a string
     list(uint(3), uint(1), uint(3), wrap("00")), // an error whose message is not a string
     list(uint(3), uint(1), uint(0), text("x")), // a value that is not wrapped
@@ -267,6 +296,22 @@ await group("an entry that cannot be read", async () => {
     "an entry that cannot be read and is a repeat or early is skipped by its index alone, and the connection goes on, as in C",
     same(stands, [{ from: "sensor", to: VISITOR, sync: 1, queue: [] }]) && bumps === 1 && u.closed.length === 0,
   );
+});
+
+await group("a payload that cannot be read", async () => {
+  // A tag, undefined, another simple value, an indefinite-length array, two values, a key that is a number, and a value
+  // cut short, each in its wrapper.
+  const payloads = ["c100", "f7", "f0", "9f01ff", "0102", "a10102", "8201"].map(wrap);
+  bumps = 0;
+  const wrong: string[] = [];
+  for (const payload of payloads) {
+    const s = await sensor();
+    await hand(s, visiting([bump(2), list(uint(3), text("echo"), payload), bump(4)]));
+    const [frame] = out(s);
+    const failed = { index: 50002, reply: 3, error: { code: "failed", message: "the payload cannot be read" } };
+    if (!same(frame?.queue?.[1], failed) || frame?.queue?.length !== 3 || s.closed.length > 0) wrong.push(payload);
+  }
+  check(`a call whose payload is wrapped, but cannot be read, is replied to with failed, and the calls around it run: ${payloads.length} kinds`, wrong.length === 0 && bumps === 2 * payloads.length);
 });
 
 await group("what is read and what is not", async () => {
@@ -312,14 +357,14 @@ await group("a visitor", async () => {
   const toVisitor = (...entries: string[]): string => list(uint(0), text("sensor"), text(VISITOR), uint(1), list(...entries.map(wrap)));
 
   const v = visitor();
-  const opening = watch(v.portal.open("sensor"));
+  const opening = watch(v.core.open("sensor"));
   await tick();
   out(v);
   await hand(v, toVisitor(list(uint(50000), uint(1), text("x"))));
   check("a reply to @enter that cannot be read ends the visit with failed, as in C: open rejects with it, and the ended frame says it", opening.code === "failed" && ended(out(v)) === "failed");
 
   const w = visitor();
-  const entering = w.portal.open("sensor");
+  const entering = w.core.open("sensor");
   await tick();
   out(w);
   await hand(w, toVisitor(list(uint(7), list()), list(uint(50000), uint(1), uint(0))));
@@ -330,9 +375,9 @@ await group("a visitor", async () => {
   await hand(w, list(uint(0), text("sensor"), text(VISITOR), uint(2), list(wrap(list(uint(50001), uint(2), uint(9), text("later"))))));
   check(
     "an entry that cannot be read before the reply to @enter is skipped, and a code above 5 in a reply is read as failed, as in C, and the connection goes on",
-    asked.code === "failed" && w.portal.state().connections.size === 1,
+    asked.code === "failed" && w.core.state().connections.size === 1,
   );
-  w.portal.close();
+  w.core.close();
 });
 
 finish();

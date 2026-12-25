@@ -1,9 +1,10 @@
 packages:
   - core
-  - env
+  - e2ee
   - ether
   - http
+  - space
 
-# A package that names another of these four gets the folder here, not a copy from npm.
+# A package that names another of these gets the folder here, not a copy from npm.
 linkWorkspacePackages: true
 preferWorkspacePackages: true

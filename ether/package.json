@@ -1,7 +1,7 @@
 {
   "name": "@ceil-portals/ether",
-  "version": "0.1.4",
-  "description": "Ethers for the portals core: each carries the frames of a portal over one medium.",
+  "version": "0.2.0-beta.1",
+  "description": "Ethers for the portals core: each carries the frames of a core over one medium.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -28,10 +28,10 @@
     "access": "public"
   },
   "peerDependencies": {
-    "@ceil-portals/core": "^0.1.0"
+    "@ceil-portals/core": "^0.2.0-beta.1"
   },
   "devDependencies": {
-    "@ceil-portals/core": "0.1.4",
+    "@ceil-portals/core": "0.2.0-beta.1",
     "typescript": "^5.9.3"
   }
 }

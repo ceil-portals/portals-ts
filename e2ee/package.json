@@ -1,12 +1,12 @@
 {
-  "name": "@ceil-portals/env",
-  "version": "0.1.4",
-  "description": "An env that holds named properties: values that are read and set, functions that are called, and objects with their own properties.",
+  "name": "@ceil-portals/e2ee",
+  "version": "0.2.0-beta.1",
+  "description": "End-to-end encryption for an ether whose frames pass through a relay: key texts, handshakes and sessions, with WebCrypto.",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ceil-portals/portals-ts.git",
-    "directory": "env"
+    "directory": "e2ee"
   },
   "type": "module",
   "exports": {
@@ -27,11 +27,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "peerDependencies": {
-    "@ceil-portals/core": "^0.1.0"
-  },
   "devDependencies": {
-    "@ceil-portals/core": "0.1.4",
     "typescript": "^5.9.3"
   }
 }

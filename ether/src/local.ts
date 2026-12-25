@@ -37,16 +37,16 @@ export const createLocalEther = (options: LocalOptions = {}): LocalEther => {
         return made;
       },
 
-      etherAttach: (_, portal) => void attached.set(ether, portal.receive),
+      attach: (_, core) => void attached.set(ether, core["local.receive"]),
 
-      // A frame arrives in a microtask, never inside `etherSend`.
-      etherSend: ({ data, link }) => {
+      // A frame arrives in a microtask, never inside `send`.
+      send: ({ data, link }) => {
         sent.push(data);
         const to = peers.find((peer) => peer === link) ?? peers[0];
         queueMicrotask(() => attached.get(to)?.({ data, link: ether, who }));
       },
 
-      etherDetach: () => void attached.delete(ether),
+      detach: () => void attached.delete(ether),
     };
     return ether;
   };

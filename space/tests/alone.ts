@@ -1,29 +1,33 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// The env without a portal: its five actions called as plain functions, every result and every error, and `store`,
-// the application's own view of what the env stores. Each table runs in order, so a set shows in the gets after it.
+// The space without a core: its five actions called as plain functions, every result and every error, and `store`,
+// the application's own view of what the space stores. Each table runs in order, so a set shows in the gets after it.
 //
-//   node tests/alone.ts
+//   node --conditions=source tests/alone.ts
 
 import { PortalError, type Caller } from "../../core/src/index.ts";
 import { check, finish, group, tick, watch } from "../../core/tests/support/harness.ts";
-import { createAny, createArray, createBoolean, createCustom, createEnv, createFunction, createNumber, createObject, createString, type Env, type EnvActions, type Path } from "../src/index.ts";
+import { createAny, createArray, createBoolean, createCustom, createFunction, createNumber, createObject, createSpace, createString, type Path, type Space, type SpaceActions } from "../src/index.ts";
 import { ask, misfit } from "./support/ask.ts";
 
-declare const process: { on(event: "unhandledRejection", listener: () => void): void; off(event: "unhandledRejection", listener: () => void): void };
+declare const process: {
+  on(event: "unhandledRejection", listener: () => void): void;
+  off(event: "unhandledRejection", listener: () => void): void;
+  getActiveResourcesInfo(): string[];
+};
 
-/** Calls the actions of an env without a portal, as plain functions, with `caller` as the second argument, the one that
+/** Calls the actions of a space without a core, as plain functions, with `caller` as the second argument, the one that
  * the portals core passes to an action. */
-const by = (env: Env, caller?: object) => (action: string, payload: unknown) =>
-  (env.actions[action as keyof EnvActions] as (payload: unknown, caller?: object) => Promise<unknown>)(payload, caller);
+const by = (space: Space, caller?: object) => (action: string, payload: unknown) =>
+  (space.actions[action as keyof SpaceActions] as (payload: unknown, caller?: object) => Promise<unknown>)(payload, caller);
 
 // ── the thermostat of the example, with an uptime that counts how often it is read ──
 
 let sets = 0; // how often the `set` of `target` ran
 let readings = 0; // how often `uptime` was read
 
-const thermostat = createEnv({
+const thermostat = createSpace({
   id: "thermostat",
   description: "a thermostat",
   properties: {
@@ -32,21 +36,21 @@ const thermostat = createEnv({
       value: 21,
       unit: "°C",
       writable: true,
-      description: "the temperature it heads for",
+      description: "the target temperature",
       set: (degrees) => {
         sets++;
         const { low, high } = thermostat.store.limits;
         if (degrees < low || degrees > high) throw new Error("outside the limits");
       },
     }),
-    name: createString({ value: "hall", writable: true, description: "what this thermostat is called" }),
+    name: createString({ value: "hall", writable: true, description: "the name of this thermostat" }),
     limits: createObject({
       low: createNumber({ value: 5, unit: "°C", writable: true }),
       high: createNumber({ value: 30, unit: "°C", writable: true }),
     }),
     uptime: createNumber({ unit: "s", description: "seconds since it started", get: () => ++readings }),
     nudge: createFunction({
-      description: "moves the target up, and gives the new target",
+      description: "moves the target up, and returns the new target",
       input: createNumber({ unit: "°C", description: "the degrees to move up by" }),
       output: createNumber({ unit: "°C", description: "the new target" }),
       call: (degrees): number => (thermostat.store.target += degrees),
@@ -55,8 +59,8 @@ const thermostat = createEnv({
 });
 
 await group("the thermostat: get", async () => {
-  check("the env is what expose takes: its id, its description and its type", thermostat.id === "thermostat" && thermostat.description === "a thermostat" && thermostat.type === "env");
-  check("store holds the first values, and no `set` ran for them", JSON.stringify(thermostat.store) === '{"celsius":18,"target":21,"name":"hall","limits":{"low":5,"high":30}}' && sets === 0);
+  check("the space is what expose accepts: its id, its description and its type", thermostat.id === "thermostat" && thermostat.description === "a thermostat" && thermostat.type === "space");
+  check("store contains the initial values, and no `set` ran for them", JSON.stringify(thermostat.store) === '{"celsius":18,"target":21,"name":"hall","limits":{"low":5,"high":30}}' && sets === 0);
   await ask(by(thermostat), [
     ["get", [], '{"celsius":18,"target":21,"name":"hall","limits":{"low":5,"high":30},"uptime":1}'],
     ["get", ["uptime"], "2"], // called each time it is read
@@ -64,7 +68,7 @@ await group("the thermostat: get", async () => {
     ["get", ["name"], '"hall"'],
     ["get", ["limits"], '{"low":5,"high":30}'],
     ["get", ["limits", "high"], "30"],
-    // what is not there, or has no value
+    // no property at the path, or a property with no value
     ["get", ["nothing"], "unknown"],
     ["get", ["limit"], "unknown"], // a name must match exactly
     ["get", ["celsius", "more"], "unknown"], // a name after a value
@@ -79,7 +83,7 @@ await group("the thermostat: get", async () => {
     ["get", { path: ["celsius"] }, "unknown"],
     ["get", null, "unknown"],
   ]);
-  check("uptime was asked once for each read, and is not in store", readings === 2 && !("uptime" in thermostat.store));
+  check("the `get` of uptime was called once for each read, and uptime is not in store", readings === 2 && !("uptime" in thermostat.store));
 });
 
 await group("the thermostat: set", async () => {
@@ -88,15 +92,15 @@ await group("the thermostat: set", async () => {
     ["get", ["target"], "25"],
     ["set", [["target"], 99], "Error: outside the limits"], // rejected by its `set`, with the thrown error
     ["get", ["target"], "25"], // and the stored value stays
-    ["set", [["name"], "attic"], "nothing"], // a string with no `set`: the env stores it
+    ["set", [["name"], "attic"], "nothing"], // a string with no `set`: the space stores it
     ["get", ["name"], '"attic"'],
     ["set", [["limits", "low"], 10], "nothing"],
     ["set", [["target"], 8], "Error: outside the limits"], // the limits as they were set
     // what cannot be set
     ["set", [["celsius"], 20], "denied"], // not writable
-    ["set", [["uptime"], 1], "denied"], // a `get` and no `set`: no place for the value
+    ["set", [["uptime"], 1], "denied"], // a `get` and no `set`: the value has no destination
     ["set", [["limits"], { low: 1, high: 2 }], "denied"], // an object is not set as a whole
-    ["set", [[], 1], "denied"], // nor the env itself
+    ["set", [[], 1], "denied"], // nor the space itself
     ["set", [["nudge"], 1], "denied"], // a function has no value
     ["set", [["nothing"], 1], "unknown"],
     // a value of another type is rejected
@@ -120,7 +124,7 @@ await group("the thermostat: call and schema", async () => {
   await ask(by(thermostat), [
     ["call", [["nudge"], 2], "27"],
     ["get", ["target"], "27"],
-    ["call", [["nudge"]], misfit], // it takes a number, and none was sent
+    ["call", [["nudge"]], misfit], // its input is a number, and none was sent
     ["call", [["nudge"], "2"], misfit],
     ["call", [["nudge"], null], misfit],
     ["call", [["celsius"], 1], "denied"], // only a function can be called
@@ -137,21 +141,21 @@ await group("the thermostat: call and schema", async () => {
 });
 
 await group("the thermostat: store", async () => {
-  check("store reads what a set from the other side left", thermostat.store.name === "attic" && thermostat.store.target === 27 && thermostat.store.limits.low === 10);
+  check("store returns what the action `set` stored", thermostat.store.name === "attic" && thermostat.store.target === 27 && thermostat.store.limits.low === 10);
   thermostat.store.celsius += 1;
   thermostat.store.target = 99;
   thermostat.store.limits.high = 40;
   await ask(by(thermostat), [["get", [], '{"celsius":19,"target":99,"name":"attic","limits":{"low":10,"high":40},"uptime":3}']]);
-  check("what the program assigns is what the other side reads, and it does not pass `set`", sets === 3);
+  check("what the application assigns is what the action `get` returns, and it is not passed to `set`", sets === 3);
 });
 
-// ── the rules: what is stored, what can be set, and what functions take and return ──
+// ── the rules: what is stored, what can be set, and the input and output of functions ──
 
 let level = 3; // the application's own variable, behind `get`
 const pins: boolean[] = []; // what the `set` of led was called with
 const handed: unknown[] = []; // the input that `defrost` was called with, call by call
 
-const lab = createEnv({
+const lab = createSpace({
   id: "lab",
   properties: {
     count: createNumber(),
@@ -230,10 +234,10 @@ const labSchema =
   '{"key":"fail","type":"function","meta":{"input":{"type":"number"},"output":{"type":"number"}}},' +
   '{"key":"mix","type":"function","meta":{"input":{"type":"number","meta":{"unit":"%"}}}}]}';
 
-await group("the rules: what is kept, and the schema", async () => {
-  check("a value with no `value` starts at 0, the empty text or false", lab.store.count === 0 && lab.store.lit === false && lab.store.note === "");
-  check("store holds each value that has no `get`, and each object; not a value with `get`, nor a function", Object.keys(lab.store).join() === "count,lit,note,quiet,led,slow,freezer");
-  check("no `set` ran for the first values", pins.length === 0);
+await group("the rules: what is stored, and the schema", async () => {
+  check("a value with no `value` starts at 0, the empty string or false", lab.store.count === 0 && lab.store.lit === false && lab.store.note === "");
+  check("store contains each value that has no `get`, and each object; not a value with `get`, nor a function", Object.keys(lab.store).join() === "count,lit,note,quiet,led,slow,freezer");
+  check("no `set` ran for the initial values", pins.length === 0);
   await ask(by(lab), [
     ["schema", undefined, labSchema], // a node has `writable` only where a value can be set; a function's input never has `writable`
     ["get", [], '{"count":0,"lit":false,"note":"","level":3,"shown":3,"quiet":false,"led":false,"slow":0,"later":"later","freezer":{"celsius":-18,"label":"peas"}}'],
@@ -243,12 +247,12 @@ await group("the rules: what is kept, and the schema", async () => {
 
 await group("the rules: set", async () => {
   await ask(by(lab), [
-    ["set", [["level"], 9], "nothing"], // passed to its `set`: the env stores nothing
+    ["set", [["level"], 9], "nothing"], // passed to its `set`: the space stores nothing
     ["get", ["shown"], "9"],
-    ["set", [["shown"], 1], "denied"], // a `get` and no `set`: nowhere for it to go, writable or not
+    ["set", [["shown"], 1], "denied"], // a `get` and no `set`: the value has no destination, writable or not
     ["set", [["quiet"], true], "denied"], // a `set`, but not writable
     ["set", [["count"], 1], "denied"],
-    ["set", [["led"], true], "nothing"], // kept after its `set`
+    ["set", [["led"], true], "nothing"], // stored after its `set`
     ["get", ["led"], "true"],
     ["set", [["led"], 1], "failed"], // 1 is not a boolean
     ["set", [["slow"], 5], "nothing"], // a `set` that returns a promise: stored once the promise resolves
@@ -259,7 +263,7 @@ await group("the rules: set", async () => {
     ["get", ["freezer", "celsius"], "-25"],
     ["set", [["freezer", "label"], "ice"], "denied"],
   ]);
-  check("the `set` of led was handed true once, and the `set` of quiet never", pins.join() === "true");
+  check("the `set` of led was called once, with true, and the `set` of quiet never", pins.join() === "true");
 });
 
 await group("the rules: call", async () => {
@@ -277,7 +281,7 @@ await group("the rules: call", async () => {
     ["call", [["stock"], null], misfit],
     ["call", [["stock"]], misfit],
     ["get", ["freezer"], '{"celsius":-21,"label":"cod"}'],
-    // a function that takes nothing is run with no input, and returns nothing
+    // a function that declares no input is run with none, and returns nothing
     ["call", [["defrost"], 5], "nothing"],
     ["get", ["freezer", "celsius"], "4"],
     ["call", [["defrost"]], "nothing"],
@@ -289,15 +293,15 @@ await group("the rules: call", async () => {
     ["call", [["fail"], 1], "denied: locked by the owner"],
     ["call", [["fail"], 2], "timeout"],
   ]);
-  check("a function with no input is handed undefined as its input, even when a payload came", handed.length === 2 && handed.every((input) => input === undefined));
+  check("a function with no input receives undefined as its input, even when a payload was sent", handed.length === 2 && handed.every((input) => input === undefined));
 });
 
 await group("the rules: store", async () => {
   lab.store.freezer.celsius = -30;
   lab.store.led = false;
   await ask(by(lab), [["get", ["freezer"], '{"celsius":-30,"label":"cod"}'], ["get", ["led"], "false"]]);
-  check("what the program assigns does not pass `set`", pins.join() === "true");
-  check("an object of the store is an object of values, and so on down", JSON.stringify(lab.store.freezer) === '{"celsius":-30,"label":"cod"}');
+  check("what the application assigns is not passed to `set`", pins.join() === "true");
+  check("an object of the store is an object of values, recursively", JSON.stringify(lab.store.freezer) === '{"celsius":-30,"label":"cod"}');
 });
 
 // ── the type `any`: whatever a payload can carry, stored and passed along as one value ──
@@ -306,7 +310,7 @@ let settings: unknown = { mode: "eco" }; // the application's own variable, behi
 const settled: unknown[] = []; // what the `set` of settings accepted
 const echoed: unknown[][] = []; // what `echo` was called with, call by call
 
-const loose = createEnv({
+const loose = createSpace({
   id: "loose",
   properties: {
     doc: createAny({ value: { title: "notes", tags: ["a", "b"] }, writable: true, description: "anything, set as a whole" }),
@@ -381,7 +385,7 @@ await group("the type any: set, as a whole", async () => {
     ["set", [["box", "list"], []], "denied"],
     ["set", [["doc", "title"], "x"], "unknown"],
   ]);
-  check("the `set` of settings was handed the record that was set, and settings is not in store", JSON.stringify(settled) === '[{"mode":"away","days":[6,7]}]' && !("settings" in loose.store));
+  check("the `set` of settings was called with the record that was set, and settings is not in store", JSON.stringify(settled) === '[{"mode":"away","days":[6,7]}]' && !("settings" in loose.store));
 });
 
 await group("the type any: call", async () => {
@@ -402,18 +406,18 @@ await group("the type any: call", async () => {
     // `output` of `any`: a function that returns nothing results in nothing
     ["call", [["hush"], { a: 1 }], "nothing"],
   ]);
-  check("echo was handed each payload as it came, and nothing when none came", JSON.stringify(echoed) === '[[{"a":[1,{"b":null}]}],[[1,2]],["text"],[null],[]]');
+  check("echo received each payload unchanged, and nothing when none was sent", JSON.stringify(echoed) === '[[{"a":[1,{"b":null}]}],[[1,2]],["text"],[null],[]]');
 });
 
 await group("the type any: store", async () => {
-  check("store holds each value of the type any that has no `get`, as it is", Object.keys(loose.store).join() === "doc,blank,box" && JSON.stringify(loose.store.doc) === '{"title":"again","tags":[]}');
+  check("store contains each value of the type any that has no `get`, unchanged", Object.keys(loose.store).join() === "doc,blank,box" && JSON.stringify(loose.store.doc) === '{"title":"again","tags":[]}');
   loose.store.doc = ["set", "by", "the program"];
   await ask(by(loose), [["get", ["doc"], '["set","by","the program"]']]);
 });
 
 // ── arrays: lists of values of one shape, stored and passed along as a whole, every element checked ──
 
-const shelf = createEnv({
+const shelf = createSpace({
   id: "shelf",
   properties: {
     scores: createArray({ of: createNumber({ unit: "pt", description: "one score", writable: true }), writable: true, description: "the scores so far" }),
@@ -442,9 +446,9 @@ const shelfSchema =
   '[{"key":"title","type":"string"},{"key":"year","type":"number"}]}},{"key":"from","type":"number"}]},"output":{"type":"array","of":{"type":"string"}}}},' +
   '{"key":"words","type":"function","meta":{"input":{"type":"string"},"output":{"type":"array","of":{"type":"string"}}}}]}';
 
-await group("arrays: the schema, the first values, and get", async () => {
+await group("arrays: the schema, the initial values, and get", async () => {
   check(
-    "an array with no `value` starts at an empty list of its own",
+    "an array with no `value` starts with its own empty list",
     JSON.stringify([shelf.store.scores, shelf.store.tags]) === "[[],[]]" && (shelf.store.scores as unknown[]) !== shelf.store.tags,
   );
   await ask(by(shelf), [
@@ -460,7 +464,7 @@ await group("arrays: the schema, the first values, and get", async () => {
   ]);
 });
 
-await group("arrays: set as a whole, when every element is what `of` takes", async () => {
+await group("arrays: set as a whole, when every element matches `of`", async () => {
   await ask(by(shelf), [
     ["set", [["scores"], [1, 2.5, -3]], "nothing"],
     ["get", ["scores"], "[1,2.5,-3]"],
@@ -469,7 +473,7 @@ await group("arrays: set as a whole, when every element is what `of` takes", asy
     ["set", [["grid"], [[1], [], [2, 3]]], "nothing"], // an array of arrays
     ["get", ["grid"], "[[1],[],[2,3]]"],
     ["set", [["scores"], []], "nothing"],
-    // an element that does not fit
+    // an element that does not match `of`
     ["set", [["scores"], [1, "2"]], "failed"],
     ["set", [["scores"], [1, NaN]], "failed"], // a number must be finite
     ["set", [["scores"], [null]], "failed"],
@@ -501,13 +505,13 @@ await group("arrays: in a function, as `input` alone, among values by name, and 
     ["call", [["titles"], { from: 1962, books: [] }], "[]"],
     ["call", [["titles"], { books: [{ title: "Dune" }], from: 1962 }], misfit],
     ["call", [["titles"], { books: { title: "Dune", year: 1965 }, from: 1962 }], misfit],
-    ["call", [["words"], "a list given back"], '["a","list","given","back"]'],
+    ["call", [["words"], "a list of strings"], '["a","list","of","strings"]'],
   ]);
 });
 
 await group("arrays: store", async () => {
   check(
-    "store holds each array that has no `get`, and one in an object",
+    "store contains each array that has no `get`, and one in an object",
     Object.keys(shelf.store).join() === "scores,books,tags,grid,box" && JSON.stringify(shelf.store.box) === '{"flags":[true],"count":1}',
   );
   shelf.store.scores = [7, 8];
@@ -518,12 +522,12 @@ await group("arrays: store", async () => {
   ]);
 });
 
-// ── custom types: the schema reports the custom type name, and the env treats the value as one of `any` ──
+// ── custom types: the schema reports the custom type name, and the space treats the value as one of `any` ──
 
 type Card = { title: string; lines: string[] };
 let badge: unknown = "gold"; // the application's own variable, behind `get` and `set`
 
-const desk = createEnv({
+const desk = createSpace({
   id: "desk",
   properties: {
     color: createCustom<string>({ type: "color", value: "#ff8800", writable: true, unit: "hex", description: "the colour of the lamp" }),
@@ -550,7 +554,7 @@ const deskSchema =
   '"output":{"type":"color","meta":{"description":"the two mixed"}}}},' +
   '{"key":"show","type":"function","meta":{"input":{"type":"card"},"output":{"type":"string"}}}]}';
 
-await group("types of the program's own: the schema says the word, and the value is taken as one of the type any", async () => {
+await group("custom types: the schema reports the type name, and the value is treated as one of the type any", async () => {
   check("with no `value` it starts at null", desk.store.blank === null);
   await ask(by(desk), [
     ["schema", undefined, deskSchema], // the custom name as the type, at a property, under `of`, `input` and `output`
@@ -577,10 +581,10 @@ await group("types of the program's own: the schema says the word, and the value
     ["call", [["show"], { title: "Hall", lines: [] }], '"Hall"'],
   ]);
   desk.store.color = "#123456";
-  check("store holds it, and the program assigns it as a whole", Object.keys(desk.store).join() === "color,card,blank,box,palette" && (await desk.actions.get(["color"])) === "#123456");
+  check("store contains it, and the application assigns it as a whole", Object.keys(desk.store).join() === "color,card,blank,box,palette" && (await desk.actions.get(["color"])) === "#123456");
 });
 
-await group("types of the program's own: a word of the env's own types, an empty one and what is no text are wrong arguments", async () => {
+await group("custom types: the name of a built-in type, the empty string and anything that is not a string are invalid arguments", async () => {
   for (const word of ["number", "string", "boolean", "any", "array", "function", "object", "", 5, undefined, null]) {
     let thrown: unknown;
     try {
@@ -615,7 +619,7 @@ const observer = (connection: string, answer: () => Promise<unknown> = async () 
 let pressure = 1013; // the application's own variable, behind `get`
 let fan = 0; // the application's own variable, behind `get` and `set`
 
-const house = createEnv({
+const house = createSpace({
   id: "house",
   properties: {
     celsius: createNumber({
@@ -647,7 +651,7 @@ await group("observe: the forms of the payload, and the refusals", async () => {
     ["observe", [["celsius"], false], "nothing"], // [path, false] is [path]
     ["observe", [["celsius"], true], "nothing"], // stops
     ["observe", [["celsius"], true], "nothing"], // stopping what is not observed does nothing
-    ["observe", [[]], "nothing"], // the whole env
+    ["observe", [[]], "nothing"], // the whole space
     ["observe", [[], true], "nothing"],
     ["observe", [["limits", "high"]], "nothing"],
     ["observe", [["limits", "high"], true], "nothing"],
@@ -669,18 +673,18 @@ await group("observe: the forms of the payload, and the refusals", async () => {
   ]);
   house.store.celsius = 21;
   house.store.limits.high = 31;
-  check("alice started [celsius] twice and stopped it once, and stopped the rest: it is told of nothing", alice.told.length === 0);
+  check("alice started [celsius] twice and stopped it once, and stopped the rest: she is notified of nothing", alice.told.length === 0);
 });
 
-await group("observe: told after a set, an assignment through store, and `changed`, with the path that changed", async () => {
+await group("observe: notified after a set, an assignment through store, and `changed`, with the path that changed", async () => {
   const bob = observer("bob");
   const paths = [["celsius"], ["limits"], ["pressure"], ["fan"], ["guests"], ["notes"]];
   for (const path of paths) await by(house, bob)("observe", [path]);
   await ask(by(house), [
-    ["set", [["celsius"], 22], "nothing"], // a successful set by the other side
+    ["set", [["celsius"], 22], "nothing"], // a successful set by a visitor
     ["set", [["celsius"], 99], "Error: too hot"], // and not one that was rejected
     ["set", [["celsius"], "warm"], "failed"],
-    ["set", [["fan"], 3], "nothing"], // a value with `get` and `set`: the env stores nothing, and still notifies
+    ["set", [["fan"], 3], "nothing"], // a value with `get` and `set`: the space stores nothing, and still notifies
   ]);
   house.store.celsius = 22; // an assignment through `store` of the current value: still a change
   house.store.limits.high = 35; // inside an object
@@ -691,14 +695,14 @@ await group("observe: told after a set, an assignment through store, and `change
   house.store.notes.text = "hello";
   house.changed(["notes"]); // a stored value of the type `any` changed in place
   check(
-    "bob is told of each, with the path that changed and never the value",
+    "bob is notified of each, with the path that changed and never the value",
     bob.told.join(" | ") ===
       'changed ["celsius"] | changed ["fan"] | changed ["celsius"] | changed ["limits","high"] | changed ["pressure"] | changed ["guests"] | changed ["notes"]',
   );
   for (const path of paths) await by(house, bob)("observe", [path, true]);
 });
 
-await group("observe: who is told: at the path, above it and under it, and not beside it", async () => {
+await group("observe: who is notified: at the path, above it and under it, and not beside it", async () => {
   const everything = observer("everything");
   const limits = observer("limits");
   const high = observer("high");
@@ -708,12 +712,12 @@ await group("observe: who is told: at the path, above it and under it, and not b
   for (const [one, path] of observers) await by(house, one)("observe", [path]);
   const counts = (): string => observers.map(([one]) => `${one.connection} ${one.told.length}`).join(", ");
   house.store.limits.high = 31;
-  check("a change at [limits, high]: its observer and those above it are told, and not those beside it", counts() === "everything 1, limits 1, high 1, low 0, celsius 0");
+  check("a change at [limits, high]: its observer and those above it are notified, and not those beside it", counts() === "everything 1, limits 1, high 1, low 0, celsius 0");
   house.changed(["limits"]);
-  check("a change at [limits]: those under it are told too", counts() === "everything 2, limits 2, high 2, low 1, celsius 0");
+  check("a change at [limits]: those under it are notified too", counts() === "everything 2, limits 2, high 2, low 1, celsius 0");
   house.changed([]);
   check("a change at []: every observer", counts() === "everything 3, limits 3, high 3, low 2, celsius 1");
-  check("each notice carries the path that changed", high.told.join(" | ") === 'changed ["limits","high"] | changed ["limits"] | changed []');
+  check("each notification carries the path that changed", high.told.join(" | ") === 'changed ["limits","high"] | changed ["limits"] | changed []');
   for (const [one, path] of observers) await by(house, one)("observe", [path, true]);
 });
 
@@ -727,19 +731,19 @@ await group("observe: twice is once, stop, two observers, and the one that set",
   ]);
   await by(house, dave)("observe", [["celsius"]]);
   house.store.celsius = 23;
-  check("carol observes [celsius] twice and the env too, and is told once; so is dave", carol.told.length === 1 && dave.told.length === 1);
+  check("carol observes [celsius] twice and the space too, and is notified once; so is dave", carol.told.length === 1 && dave.told.length === 1);
   await by(house, carol)("observe", [["celsius"], true]);
   house.store.celsius = 24;
-  check("carol stopped [celsius], and is still told through []", carol.told.length === 2);
+  check("carol stopped [celsius], and is still notified through []", carol.told.length === 2);
   await by(house, carol)("observe", [[], true]);
   house.store.celsius = 25;
-  check("carol stopped both, and is told no more; dave still is", carol.told.length === 2 && dave.told.length === 3);
+  check("carol stopped both, and is not notified any more; dave still is", carol.told.length === 2 && dave.told.length === 3);
   await ask(by(house, dave), [["set", [["celsius"], 26], "nothing"]]); // dave sets it
-  check("the one that set is told too", dave.told.length === 4 && dave.told[3] === 'changed ["celsius"]');
+  check("the one that set it is notified too", dave.told.length === 4 && dave.told[3] === 'changed ["celsius"]');
   await by(house, dave)("observe", [["celsius"], true]);
 });
 
-await group("observe: an observer that is gone, or has no `changed`, is forgotten, and other answers are not looked at", async () => {
+await group("observe: an observer that is gone, or has no `changed`, is removed, and other responses are ignored", async () => {
   let unhandled = 0;
   const count = (): void => void unhandled++;
   process.on("unhandledRejection", count);
@@ -747,28 +751,76 @@ await group("observe: an observer that is gone, or has no `changed`, is forgotte
     throw thrown;
   };
   const erin = observer("erin", refusing(new PortalError("gone", "the connection is closed")));
-  const frank = observer("frank", refusing(new PortalError("unknown", 'no action "changed"')));
+  const frank = observer("frank", refusing(new PortalError("unknown", "no such action")));
   const grace = observer("grace", refusing(new PortalError("failed", "busy")));
-  const heidi = observer("heidi", refusing(new Error("not a portal error")));
+  const heidi = observer("heidi", refusing(new Error("not a core error")));
   const ivan = observer("ivan", () => new Promise(() => {})); // never settles
   const all = [erin, frank, grace, heidi, ivan];
   for (const one of all) await by(house, one)("observe", [["limits"]]);
   const set = watch(by(house)("set", [["limits", "low"], 4]));
   await tick();
-  check("nothing waits for a notice: the set is answered while ivan has not answered its notice", set.done && set.code === undefined);
+  check("nothing waits for a notification: the set returns while ivan has not replied to the notification", set.done && set.code === undefined);
   house.store.limits.low = 3;
   await tick();
   check(
-    "erin, gone, and frank, with no `changed`, were told once and are forgotten; grace, heidi and ivan are told still",
+    "erin, gone, and frank, with no `changed`, were notified once and are removed; grace, heidi and ivan are still notified",
     all.map((one) => one.told.length).join() === "1,1,2,2,2",
   );
-  await tick();
+  await tick(250);
   process.off("unhandledRejection", count);
-  check("and no rejection is left behind", unhandled === 0);
+  check("none of them is called again for the same change, whatever its error, and no rejection is left behind", unhandled === 0 && all.map((one) => one.told.length).join() === "1,1,2,2,2");
   for (const one of [grace, heidi, ivan]) await by(house, one)("observe", [["limits"], true]);
 });
 
-await group("changed: a path that leads to no property is a wrong argument", async () => {
+await group("observe: a caller that cannot queue a call, as the portals core rejects it at its limit", async () => {
+  let full = true;
+  const tried: string[] = []; // every call of `changed`
+  const told: string[] = []; // those that were queued
+  const judy = {
+    connection: "judy",
+    call: async (_action: string, path: unknown): Promise<unknown> => {
+      tried.push(JSON.stringify(path));
+      if (full) throw new PortalError("failed", "too many waiting calls or replies");
+      return told.push(JSON.stringify(path));
+    },
+  };
+  await by(house, judy)("observe", [["limits"]]);
+  await by(house, judy)("observe", [["celsius"]]);
+  for (const degrees of [1, 2, 3]) house.store.limits.low = degrees;
+  house.store.celsius = 27;
+  await tick(650);
+  const waited = tried.length > 4 && tried.length < 8 && told.length === 0; // retried after 100 and 300 milliseconds
+  await by(house, judy)("observe", [["celsius"], true]); // the change at [celsius] is late, and no longer observed
+  full = false;
+  /** Waits until no timer runs, for at most 10 seconds, and returns whether that is so. */
+  const idle = async (): Promise<boolean> => {
+    const running = (): boolean => process.getActiveResourcesInfo().includes("Timeout");
+    for (let round = 0; running() && round < 1000; round++) await tick(10);
+    return !running();
+  };
+  const ended = await idle();
+  check("it is called again, less and less often, and then once for each change that it still observes", waited && told.join() === '["limits","low"],["limits","low"],["limits","low"]');
+  check("and after that no timer runs", ended);
+
+  /** Changes [limits, low] while judy cannot queue a call. */
+  const refuse = async (degrees: number): Promise<void> => {
+    full = true;
+    house.store.limits.low = degrees;
+    await tick();
+    full = false;
+  };
+  await refuse(4);
+  await idle();
+  check("a later change that cannot be queued is delivered too", told.length === 4);
+
+  await refuse(5);
+  house.onClose({ connection: "judy" });
+  const last = tried.length;
+  house.store.limits.low = 6;
+  check("onClose removes the observer of a connection: it is not called for a change that is late, nor for a new one, and no timer runs", (await idle()) && tried.length === last);
+});
+
+await group("changed: a path that leads to no property is an invalid argument", async () => {
   const lines: [path: unknown, expected: string][] = [
     [["nothing"], 'TypeError: ["nothing"] does not lead to a property'],
     [["guests", "0"], 'TypeError: ["guests","0"] does not lead to a property'], // a path does not go into an array
@@ -776,7 +828,7 @@ await group("changed: a path that leads to no property is a wrong argument", asy
     ["celsius", 'TypeError: "celsius" does not lead to a property'],
     [undefined, "TypeError: undefined does not lead to a property"],
     [["limits"], "nothing"], // an object
-    [[], "nothing"], // the env itself
+    [[], "nothing"], // the space itself
   ];
   for (const [path, expected] of lines) {
     let came = "nothing";
@@ -791,7 +843,7 @@ await group("changed: a path that leads to no property is a wrong argument", asy
 
 await group("a function receives the caller: the second argument of the `call` action", async () => {
   const seen: unknown[][] = []; // what each function was called with, call by call
-  const desk = createEnv({
+  const desk = createSpace({
     id: "desk",
     properties: {
       plain: createFunction({ call: (...given: unknown[]) => void seen.push(given) }),
@@ -804,7 +856,7 @@ await group("a function receives the caller: the second argument of the `call` a
   await desk.actions.call([["taking"], 3], caller);
   await desk.actions.call([["plain"]]);
   check("with no input, it receives undefined and then the caller", seen[0].length === 2 && seen[0][0] === undefined && seen[0][1] === caller);
-  check("with no input, a payload that came is still ignored", seen[1].length === 2 && seen[1][0] === undefined && seen[1][1] === caller);
+  check("with no input, a payload that was sent is still ignored", seen[1].length === 2 && seen[1][0] === undefined && seen[1][1] === caller);
   check("with an input, it receives the input and then the caller", seen[2].length === 2 && seen[2][0] === 3 && seen[2][1] === caller);
   check("when the action is called with no caller, the function receives undefined for it", seen[3].length === 2 && seen[3][1] === undefined);
 });

@@ -1,20 +1,20 @@
 // Copyright (c) 2026 ceil.dev
 // SPDX-License-Identifier: MIT
 
-// The code that an application writes, end to end: portals connected by a local ether.
+// The code that an application writes, end to end: cores connected by a local ether.
 //
-// Each portal draws its numbers from its own counter, so every run sends the same frames.
+// Each core draws its numbers from its own counter, so every run sends the same frames.
 //
 //   FRAMES_OUT=frames.jsonl node tests/face.ts
 //
-// also appends every frame that a portal sent to the file, one per line.
+// also appends every frame that a core sent to the file, one per line.
 
-import { createPortal, PortalError, type Caller, type Ether, type Portal } from "../src/index.ts";
+import { createCore, PortalError, type Caller, type Ether, type Core } from "../src/index.ts";
 import { createLocalEther, type LocalEther } from "../../ether/src/index.ts";
 import { check, codeOf, counting, finish, group, keep, tick, watch } from "./support/harness.ts";
 
 const ethers: LocalEther[] = [];
-let portals = 0;
+let cores = 0;
 
 /** The first end of a new medium. */
 const medium = (): LocalEther => {
@@ -23,12 +23,12 @@ const medium = (): LocalEther => {
   return ether;
 };
 
-const portalOn = (ether: LocalEther): Portal => createPortal({ ether, extend: { random: counting(1000 * portals++) } });
+const coreOn = (ether: LocalEther): Core => createCore({ ether, extend: { random: counting(1000 * cores++) } });
 
-/** Two portals connected by one link: `home` exposes, and `away` visits as "alice". */
+/** Two cores connected by one link: `home` exposes, and `away` visits as "alice". */
 const pair = () => {
   const ether = medium();
-  return { ether, home: portalOn(ether), away: portalOn(ether.peer({ who: "alice" })) };
+  return { ether, home: coreOn(ether), away: coreOn(ether.peer({ who: "alice" })) };
 };
 
 /** How a promise ended: "kept" if it resolved, or the code and the message it was rejected with. */
@@ -144,8 +144,49 @@ await group("allow", async () => {
     "allow is asked for every call, @describe too",
     described.id === "club" && asked.includes("alice @describe") && asked.filter((one) => one === "alice hello").length === 1,
   );
-  const bob = portalOn(ether.peer({ who: "bob" }));
+  const bob = coreOn(ether.peer({ who: "bob" }));
   check("a visitor that is not let in: open rejects with denied", (await ending(bob.open("club"))) === "denied:not accepted" && asked.at(-1) === "bob @enter");
+});
+
+await group("what allow returns", async () => {
+  /** How `open` ends when this function decides about a visitor, how a call of an accepted visitor ends when it decides
+   * about the call, and how often the action ran. The function is the `allow` given to `expose`, or, if `replaces` is
+   * true, it replaces the member `allow`, and `expose` gets none. */
+  const ends = async (allow: () => unknown, replaces: boolean): Promise<string> => {
+    const ether = medium();
+    const decide = (id: string, action: string) => (id === "desk" && action === "@enter") || (allow() as boolean);
+    const random = counting(1000 * cores++);
+    const home = createCore({ ether, extend: replaces ? { random, allow: ({ id, action }) => decide(id, action) } : { random } });
+    const away = coreOn(ether.peer());
+    let ran = 0;
+    for (const id of ["club", "desk"]) home.expose({ id, actions: { hello: () => ++ran }, allow: replaces ? undefined : (_caller, action) => decide(id, action) });
+    const entering = await ending(away.open("club"));
+    const call = await ending((await away.open("desk")).call("hello"));
+    return `${entering}, ${call}, ${ran}`;
+  };
+  /** The functions with another result than one that returns false. */
+  const others = async (replaces: boolean, ...functions: (() => unknown)[]): Promise<number> => {
+    const results = await Promise.all([() => false, ...functions].map((one) => ends(one, replaces)));
+    return results.filter((result) => result !== "denied:not accepted, denied:not allowed, 0").length;
+  };
+  check("only true allows: a promise, whatever it resolves to, denies a visitor that enters and a call, as false does", (await others(false, async () => true, async () => false)) === 0);
+  check('only true allows: 1, "yes" and undefined deny a visitor that enters and a call, as false does', (await others(false, () => 1, () => "yes", () => undefined)) === 0);
+  check("when allow returns true, a visitor enters and its call runs", (await ends(() => true, false)) === "kept, kept, 1");
+  check(
+    'only true allows, also from a member that replaces allow: a promise, 1, "yes" and {} deny a visitor that enters and a call, as false does',
+    (await others(true, async () => true, async () => false, () => 1, () => "yes", () => ({}))) === 0,
+  );
+  check("when a member that replaces allow returns true, a visitor enters and its call runs", (await ends(() => true, true)) === "kept, kept, 1");
+
+  const { home } = pair();
+  const results = [() => true, () => false, () => undefined, () => 1, () => "yes", async () => true].map((allow, place) => {
+    home.expose({ id: `name${place}`, actions: {}, allow: allow as () => boolean });
+    return home.allow({ id: `name${place}`, caller: {} as Caller, action: "hello" });
+  });
+  check(
+    "the member allow returns true only if the allow given to expose returned true, and false for any other value, so a member that wraps it reads the decision",
+    results.join() === "true,false,false,false,false,false",
+  );
 });
 
 await group("exposed with no allow", async () => {
@@ -206,6 +247,15 @@ await group("actions that throw", async () => {
       busy: () => {
         throw new PortalError("busy" as never, "later");
       },
+      back: (payload) => {
+        throw payload;
+      },
+      backLater: async (payload) => {
+        throw payload;
+      },
+      object: () => {
+        throw Object.assign(new Error(), { message: { text: "it broke" } });
+      },
     },
     allow: () => true,
   });
@@ -217,7 +267,14 @@ await group("actions that throw", async () => {
   );
   check("anything else that is thrown replies failed, with it as text", (await ending(lab.call("odd"))) === "failed:a string");
   check("a PortalError with a code that is not one of the five replies failed, with its message", (await ending(lab.call("busy"))) === "failed:later");
-  check("an action that is not exposed is unknown", (await ending(lab.call("nothing"))) === 'unknown:no action "nothing"');
+  // `String` throws for this object, and JSON text can carry it.
+  const unreadable = { toString: 1, valueOf: 1 };
+  const without = [lab.call("back", unreadable, { timeout: 200 }), lab.call("backLater", unreadable, { timeout: 200 }), lab.call("object")];
+  check(
+    "something thrown that has no text replies failed without a message, immediately or later: an object that cannot be converted to a string, and an Error whose message is not one",
+    (await Promise.all(without.map(ending))).join() === "failed:failed,failed:failed,failed:failed",
+  );
+  check("an action that is not exposed is unknown", (await ending(lab.call("nothing"))) === "unknown:no such action");
   const error: unknown = await lab.call("boom").catch((thrown: unknown) => thrown);
   check("call rejects with a PortalError: an Error with a code", error instanceof PortalError && error instanceof Error && error.name === "PortalError" && error.code === "failed");
 });
@@ -256,9 +313,17 @@ await group("calling back", async () => {
     inherited.join() === "unknown,unknown,unknown",
   );
   check(
-    "a visitor replies to @describe with unknown, and to @enter with failed",
-    (await codeOf(shop.call("ask", "@describe"))) === "unknown" && (await codeOf(shop.call("ask", "@enter"))) === "failed",
+    "a visitor replies to @describe with one {} for each action that it provided and no id, and to @enter with failed",
+    JSON.stringify(await shop.call("ask", "@describe")) === '{"actions":{"progress":{}}}' && (await codeOf(shop.call("ask", "@enter"))) === "failed",
   );
+  const typed = await away.open({ id: "shop", actions: { progress: () => {} }, description: "a cart", type: "cart" });
+  check(
+    "a visitor that provided a description and a type replies to @describe with them, and lists no actions",
+    JSON.stringify(await typed.call("ask", "@describe")) === '{"description":"a cart","type":"cart","actions":{}}',
+  );
+  typed.close();
+  const refused = await Promise.all([{ description: 7 }, { type: 7 }].map((extra) => away.open({ id: "shop", ...(extra as object) }).then(() => "opened", (error) => error.constructor.name)));
+  check("open rejects with a TypeError when description or type is not a string", refused.join() === "TypeError,TypeError");
   const kicked = watch(shop.call("kick"));
   const behind = watch(shop.call("checkout", { items: 1 }));
   await tick();
@@ -295,7 +360,7 @@ await group("timeouts, and calls that wait when the connection ends", async () =
   check("calls that still wait when their connection ends reject with gone", hanging.every((call) => call.code === "gone"));
 
   const lone = medium(); // an end with no peer: nothing responds
-  const turned = await ending(portalOn(lone).open({ id: "nowhere", timeout: 20 }));
+  const turned = await ending(coreOn(lone).open({ id: "nowhere", timeout: 20 }));
   const last = JSON.parse(String(lone.sent.at(-1)));
   check(
     "an open that waits longer than its timeout rejects with timeout, and leaves with the ended frame",
@@ -306,7 +371,7 @@ await group("timeouts, and calls that wait when the connection ends", async () =
 await group("more than one of everything", async () => {
   const ether = medium();
   const [aliceEnd, bobEnd] = [ether.peer({ who: "alice" }), ether.peer({ who: "bob" })];
-  const [host, alice, bob] = [portalOn(ether), portalOn(aliceEnd), portalOn(bobEnd)];
+  const [host, alice, bob] = [coreOn(ether), coreOn(aliceEnd), coreOn(bobEnd)];
   host.expose({
     id: "shop",
     description: "a small shop",
@@ -315,16 +380,16 @@ await group("more than one of everything", async () => {
   });
   host.expose({ id: "chat", actions: { what: () => "chat" }, allow: () => true });
   const [shop, chat] = await Promise.all([alice.open("shop"), alice.open("chat")]);
-  check("two names on one portal answer for themselves", (await shop.call("what")) === "shop" && (await chat.call("what")) === "chat");
+  check("two names on one core answer for themselves", (await shop.call("what")) === "shop" && (await chat.call("what")) === "chat");
   check(
     "describe gives the id, the description, and one {} for each action name",
     JSON.stringify(await alice.describe("shop")) === '{"id":"shop","description":"a small shop","actions":{"what":{},"greet":{}}}' &&
       JSON.stringify(await alice.describe("chat")) === '{"id":"chat","actions":{"what":{}}}',
   );
-  host.expose({ id: "lamp", description: "a lamp", type: "env", actions: { get: () => true }, allow: () => true });
+  host.expose({ id: "lamp", description: "a lamp", type: "space", actions: { get: () => true }, allow: () => true });
   check(
     "what is exposed with a type: describe gives its type, and names no actions",
-    JSON.stringify(await alice.describe("lamp")) === '{"id":"lamp","description":"a lamp","type":"env","actions":{}}',
+    JSON.stringify(await alice.describe("lamp")) === '{"id":"lamp","description":"a lamp","type":"space","actions":{}}',
   );
 
   const fromAlice = await alice.open({ id: "shop", actions: { name: () => "alice" } });
@@ -342,7 +407,7 @@ await group("more than one of everything", async () => {
   const first = await host.open("desk");
   const second = await host.open({ id: "desk", link: bobEnd });
   check(
-    "a portal exposes and visits at once, and link says which link of the ether to enter over",
+    "a core exposes and visits at once, and link says which link of the ether to enter over",
     (await first.call("whose")) === "alice's" && (await second.call("whose")) === "bob's" && (await shop.call("what")) === "shop",
   );
 
@@ -394,6 +459,11 @@ await group("wrong arguments", async () => {
     [undefined, 5, [() => 1], { hello: "hi" }, { "@hello": () => "hi" }].every((wrong) => thrownBy(() => home.expose({ id: "wrong", actions: wrong as never })) === "TypeError") &&
       thrownBy(() => home.expose({ id: "wrong", actions, description: 5 as never })) === "TypeError",
   );
+  const unnamed = { "": () => "hi" };
+  check(
+    "expose throws a TypeError for an action with an empty name, as for a name that starts with @, and exposes nothing",
+    [unnamed, { "@hello": () => "hi" }].every((wrong) => thrownBy(() => home.expose({ id: "wrong", actions: wrong })) === "TypeError") && home.state().exposed.size === 0,
+  );
   for (const name of ["allow", "onOpen", "onClose"]) {
     let thrown: unknown;
     try {
@@ -416,6 +486,11 @@ await group("wrong arguments", async () => {
   check(
     "open rejects for an id that is not 1 to 36 visible ASCII characters, and for actions that are not functions",
     (await Promise.all(wrong.map(codeOf))).every((code) => code === "TypeError"),
+  );
+  const provided = [unnamed, { "@hello": () => "hi" }].map((actions) => away.open({ id: "right", actions }));
+  check(
+    "open rejects with a TypeError for an action with an empty name, as for a name that starts with @, and begins no connection",
+    (await Promise.all(provided.map(codeOf))).join() === "TypeError,TypeError" && away.state().connections.size === 0,
   );
   check(
     'open rejects for an onClose that is no function: a TypeError, "onClose must be a function", and no connection is begun',
@@ -448,7 +523,7 @@ await group("wrong arguments", async () => {
   check("call takes the timeouts 0 and 2147483647", answers.every((code) => code === undefined));
 });
 
-await group("portal.close()", async () => {
+await group("core.close()", async () => {
   const { home, away } = pair();
   const seen: string[] = [];
   home.expose({ id: "here", actions: { hang: () => new Promise(() => {}) }, onClose: (_caller, error) => void seen.push(`here ${error.code}`), allow: () => true });
@@ -461,17 +536,24 @@ await group("portal.close()", async () => {
   home.close();
   await tick();
   check(
-    "portal.close() takes back everything that is exposed and leaves every visit: onClose runs on both sides of each, and what waited rejects with gone",
+    "core.close() takes back everything that is exposed and leaves every visit: onClose runs on both sides of each, and what waited rejects with gone",
     seen.sort().join() === "here gone,there gone,visit to here gone,visit to there gone" && hanging.code === "gone",
   );
-  check("and it detaches the ether: nothing reaches the portal any more", (await codeOf(away.open({ id: "here", timeout: 20 }))) === "timeout");
+  check("and it detaches the ether: nothing reaches the core any more", (await codeOf(away.open({ id: "here", timeout: 20 }))) === "timeout");
+
+  const { home: host, away: visitor } = pair();
+  host.expose({ id: "here", actions: {}, allow: () => true });
+  await visitor.open({ id: "here", onClose: () => visitor.expose({ id: "late", actions: {} }) });
+  visitor.close();
+  const { exposed, connections, attached } = visitor.state();
+  check("core.close() also removes a name that the onClose of a visit exposes while it runs", exposed.size === 0 && connections.size === 0 && attached === false);
 });
 
 await group("the program's own code throws", async () => {
   const sent: string[] = [];
-  const portal = createPortal({ ether: { etherAttach: () => {}, etherSend: ({ data }) => void sent.push(keep(data)) }, extend: { random: () => 49999 } });
+  const core = createCore({ ether: { attach: () => {}, send: ({ data }) => void sent.push(keep(data)) }, extend: { random: () => 49999 } });
   let bumps = 0;
-  portal.expose({
+  core.expose({
     id: "sensor",
     actions: { bump: () => ++bumps },
     allow: () => true,
@@ -479,13 +561,13 @@ await group("the program's own code throws", async () => {
       throw new Error("onOpen broke");
     },
   });
-  portal.receive({ data: JSON.stringify({ from: "visitor", to: "sensor", sync: 0, queue: [{ index: 1, call: "@enter" }] }) });
+  core["local.receive"]({ data: JSON.stringify({ from: "visitor", to: "sensor", sync: 0, queue: [{ index: 1, call: "@enter" }] }) });
   await tick();
   const call = JSON.stringify({ from: "visitor", to: "sensor", sync: 50000, queue: [{ index: 2, call: "bump" }] });
-  const thrown = thrownBy(() => portal.receive({ data: call }));
+  const thrown = thrownBy(() => core["local.receive"]({ data: call }));
   await tick();
-  check("when onOpen throws, the error goes up to whoever handed the frame to the portal", thrown === "Error" && bumps === 0);
-  portal.receive({ data: call });
+  check("when onOpen throws, the error goes up to whoever handed the frame to the core", thrown === "Error" && bumps === 0);
+  core["local.receive"]({ data: call });
   await tick();
   check(
     "and the state was written before it ran: the connection has opened, and the same frame once more is taken",
@@ -493,15 +575,77 @@ await group("the program's own code throws", async () => {
   );
 });
 
-await group("an ether that delivers at once", async () => {
-  // Two ends that deliver a frame inside `etherSend`, so a frame arrives while the sender's member is still running.
-  const ends: { [name: string]: Portal["receive"] | undefined } = {};
-  const direct = (mine: string, theirs: string): Ether<string> => ({
-    etherAttach: (_, portal) => void (ends[mine] = portal.receive),
-    etherSend: ({ data }) => ends[theirs]?.({ data: keep(data) }),
+await group("an onClose that throws, in unexpose and close", async () => {
+  const ether = medium();
+  const end = ether.peer();
+  let detached = 0;
+  const home = createCore({
+    ether,
+    extend: (base) => ({
+      random: counting(1000 * cores++),
+      "ether.detach": (payload, core) => {
+        detached++;
+        base["ether.detach"](payload, core);
+      },
+    }),
   });
-  const home = createPortal({ ether: direct("home", "away"), extend: { random: counting() } });
-  const away = createPortal({ ether: direct("away", "home"), extend: { random: counting(1000) } });
+  const actions = { read: () => 21 };
+  const thrown: unknown[] = []; // what each `onClose` of `home` threw, in order
+  const failing = (): void => {
+    thrown.push(thrown.length === 0 ? undefined : new Error(`onClose broke ${thrown.length}`));
+    throw thrown.at(-1);
+  };
+  const told: string[] = []; // the name and the code, for each connection that ended on the other side
+  const enter = async (id: string): Promise<void> => {
+    const side = await coreOn(ether.peer()).open({ id, onClose: ({ code }) => void told.push(`${id} ${code}`) });
+    await side.call("read");
+  };
+  /** What this throws, as the only item, or an empty list if it throws nothing. */
+  const caught = async (run: () => void): Promise<unknown[]> => {
+    try {
+      run();
+      return [];
+    } catch (error) {
+      return [error];
+    } finally {
+      await tick();
+    }
+  };
+
+  for (const id of ["sensor", "lamp"]) home.expose({ id, actions, allow: () => true, onClose: failing });
+  for (const id of ["sensor", "sensor", "lamp", "lamp"]) await enter(id);
+  const { exposed, connections } = home.state();
+  const first = await caught(() => home.unexpose("sensor"));
+  check(
+    "unexpose, when each onClose throws: every visitor's connection has ended, and every visitor is notified. Then the first error is thrown, also when it is undefined",
+    told.join() === "sensor gone,sensor gone" && [...exposed.keys()].join() === "lamp" && connections.size === 2 && thrown.length === 2 && first.length === 1 && first[0] === undefined,
+  );
+
+  coreOn(end).expose({ id: "desk", actions, allow: () => true, onClose: (_caller, { code }) => void told.push(`desk ${code}`) });
+  for (const late of ["late", "later"]) {
+    const onClose = (): void => {
+      home.expose({ id: late, actions, onClose: failing });
+      failing();
+    };
+    await (await home.open({ id: "desk", link: end, onClose })).call("read");
+  }
+  const next = await caught(() => home.close());
+  check(
+    "close, when each onClose throws: nothing is exposed, every connection has ended, everybody is notified, and the ether is detached. Then the first error is thrown",
+    told.slice(2).sort().join() === "desk gone,desk gone,lamp gone,lamp gone" && exposed.size + connections.size === 0 && home.state().attached === false && detached === 1 && thrown.length === 6 && next.length === 1 && next[0] === thrown[2],
+  );
+  check("a close that ends no connection throws nothing", (await caught(() => home.close())).length === 0);
+});
+
+await group("an ether that delivers at once", async () => {
+  // Two ends that deliver a frame inside `send`, so a frame arrives while the sender's member is still running.
+  const ends: { [name: string]: Core["local.receive"] | undefined } = {};
+  const direct = (mine: string, theirs: string): Ether<string> => ({
+    attach: (_, core) => void (ends[mine] = core["local.receive"]),
+    send: ({ data }) => ends[theirs]?.({ data: keep(data) }),
+  });
+  const home = createCore({ ether: direct("home", "away"), extend: { random: counting() } });
+  const away = createCore({ ether: direct("away", "home"), extend: { random: counting(1000) } });
   const seen: string[] = [];
   home.expose({
     id: "shop",
@@ -522,7 +666,7 @@ await group("an ether that delivers at once", async () => {
   const kicked = watch(shop.call("kick"));
   await tick();
   check(
-    "over an ether that delivers inside etherSend: entering, calls with a call back, and a host that ends the connection",
+    "over an ether that delivers inside ether.send: entering, calls with a call back, and a host that ends the connection",
     greeted.join() === "hello alice,hello alice" && kicked.code === "gone" && seen.join() === "open,close gone:left" && closed.join() === "gone:left",
   );
 
@@ -536,6 +680,43 @@ await group("an ether that delivers at once", async () => {
   check(
     "over the same ether: a name that is taken back, and a visitor that leaves",
     hanging.code === "gone" && seen.at(-1) === "close gone:closed" && closed.at(-1) === "gone:closed" && left === "gone",
+  );
+
+  // The next frames of two visitors, which would open their connections, arrive while `unexpose` sends the first ended
+  // frame.
+  const called: string[] = [];
+  const during: (() => void)[] = []; // what the ether does in its next `send`
+  const send = ({ data }: { data: string }): void => {
+    keep(data);
+    during.shift()?.();
+  };
+  const core = createCore({ ether: { attach: () => {}, send }, extend: { random: () => 49999 } });
+  core.expose({ id: "sensor", actions: {}, allow: () => true, onOpen: () => void called.push("onOpen"), onClose: () => void called.push("onClose") });
+  const arrive = (sync: number, ...queue: object[]): void => ["alice", "bob"].forEach((from) => core["local.receive"]({ data: JSON.stringify({ from, to: "sensor", sync, queue }) }));
+  arrive(0, { index: 1, call: "@enter" });
+  await tick();
+  during.push(() => arrive(50000));
+  core.unexpose("sensor");
+  check(
+    "a frame that arrives while unexpose ends its connection, or another visitor's, does not open the connection: neither onOpen nor onClose is called",
+    during.length === 0 && called.length === 0 && core.state().connections.size === 0,
+  );
+
+  // The onClose of alice exposes the name again, and carol enters it while `unexpose` sends the ended frame to bob.
+  const host = createCore({ ether: { attach: () => {}, send }, extend: { random: () => 49999 } });
+  const pass = (from: string, sync: number, ...queue: object[]): void => host["local.receive"]({ data: JSON.stringify({ from, to: "sensor", sync, queue }) });
+  const sensor = { id: "sensor", actions: {}, allow: () => true };
+  host.expose({ ...sensor, onClose: ({ connection }) => void (connection === "alice" && host.expose(sensor)) });
+  for (const from of ["alice", "bob"]) {
+    pass(from, 0, { index: 1, call: "@enter" });
+    pass(from, 50000);
+  }
+  await tick();
+  during.push(() => {}, () => pass("carol", 0, { index: 1, call: "@enter" }));
+  host.unexpose("sensor");
+  check(
+    "unexpose ends the connections of the visitors that the name had: a visitor that enters it after an onClose has exposed it again keeps its connection",
+    during.length === 0 && [...host.state().connections.values()].map(({ otherId }) => otherId).join() === "carol",
   );
 });
 
@@ -556,41 +737,41 @@ await group("frames", async () => {
   );
 });
 
-await group("the ether is attached when the portal is first used", async () => {
-  /** A portal over a hand-made ether that counts how often it is attached and detached. Its frames reach nobody. */
+await group("the ether is attached when the core is first used", async () => {
+  /** A core over a hand-made ether that counts how often it is attached and detached. Its frames reach nobody. */
   const counted = () => {
     const counts = { attached: 0, detached: 0 };
     const ether: Ether<string> = {
-      etherAttach: () => void counts.attached++,
-      etherSend: ({ data }) => void keep(data),
-      etherDetach: () => void counts.detached++,
+      attach: () => void counts.attached++,
+      send: ({ data }) => void keep(data),
+      detach: () => void counts.detached++,
     };
-    return { counts, portal: createPortal({ ether, extend: { random: counting() } }) };
+    return { counts, core: createCore({ ether, extend: { random: counting() } }) };
   };
 
   const home = counted();
-  check("a portal that was only made has not attached its ether", home.counts.attached === 0);
-  home.portal.expose({ id: "sensor", actions: {} });
+  check("a core that was only made has not attached its ether", home.counts.attached === 0);
+  home.core.expose({ id: "sensor", actions: {} });
   const exposed = home.counts.attached;
-  home.portal.expose({ id: "lamp", actions: {} });
+  home.core.expose({ id: "lamp", actions: {} });
   check("the first expose attaches the ether once, and a second expose does not attach it again", exposed === 1 && home.counts.attached === 1);
 
   const away = counted();
-  void away.portal.open("sensor");
+  void away.core.open("sensor");
   const opened = away.counts.attached;
-  void away.portal.open("sensor");
-  check("on another portal, the first open attaches the ether once, and a second open does not attach it again", opened === 1 && away.counts.attached === 1);
+  void away.core.open("sensor");
+  check("on another core, the first open attaches the ether once, and a second open does not attach it again", opened === 1 && away.counts.attached === 1);
 
   const wrong = counted();
   const wrongs = [{ id: "", actions: {} }, { id: "lamp", actions: {}, description: 5 }, { id: "lamp", actions: { hello: "hi" } }];
   check(
     "an expose whose arguments are wrong throws, and attaches nothing",
-    wrongs.every((one) => thrownBy(() => wrong.portal.expose(one as never)) === "TypeError") && wrong.counts.attached === 0,
+    wrongs.every((one) => thrownBy(() => wrong.core.expose(one as never)) === "TypeError") && wrong.counts.attached === 0,
   );
 
-  home.portal.close();
+  home.core.close();
   const detached = home.counts.detached;
-  home.portal.expose({ id: "sensor", actions: {} });
+  home.core.expose({ id: "sensor", actions: {} });
   check("close() detaches the ether once, and an expose after it attaches the ether again", detached === 1 && home.counts.detached === 1 && home.counts.attached === 2);
 });
 
